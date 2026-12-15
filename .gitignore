@@ -1,14 +1,17 @@
-# macOS artifacts
+# OS artifacts
 .DS_Store
 .AppleDouble
 .LSOverride
+Thumbs.db
 
-# Build outputs
+# Node & Vite
+node_modules/
 dist/
-.build/
-*.app
-*.dSYM
-*.iconset
+*.tsbuildinfo
+
+# Rust & Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
 
 # Runtime logs & temporary files
 *.log

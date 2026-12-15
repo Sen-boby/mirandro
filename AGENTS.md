@@ -1,19 +1,26 @@
-# Mirandro — project context (read before every mission)
+# Mirandro v2.0 — project context (read before every mission)
 
-- Native macOS app, SwiftUI, Swift 6, Universal Binary (`arm64` + `x86_64`), macOS 14.0+. No Xcode project: `scripts/build_app.sh` compiles every `Sources/*.swift` with `swiftc` and combines slices with `lipo`; `scripts/build_app.sh --fast` builds host-only for local iteration; `scripts/build_app.sh --install` copies the app to `/Applications/Mirandro.app`.
-- Core files: `Sources/App.swift` (app + MenuBarExtra), `Sources/ContentView.swift` (3 tabs: Control, Apps, Advanced), `Sources/MirandroEngine.swift` (adb/scrcpy engine, `SessionConfig`, `buildScrcpyArguments`, telemetry parser, battery poller), `Sources/MirandroStore.swift` (state + timers), `Sources/AdvancedTabView.swift` (Advanced tab), `Sources/PhonePINStore.swift` (Keychain + LocalAuthentication for phone PIN), `Sources/PhonePINSheet.swift` (save-PIN sheet). `MirandroStore` is the single `@MainActor ObservableObject` that owns state and timers. Grep for existing symbols before adding new ones; never add a second poller or timer set.
-- `adb` and `scrcpy` (verified with 5.0.1+) are installed externally via Homebrew (`/opt/homebrew/bin` or `/usr/local/bin`). `scrcpy` is launched through `/usr/bin/script -q -F /tmp/mirandro.log`; its PID is stored in `/tmp/mirandro.pid`. Stop = `SIGTERM` first (~2.5 s), `SIGKILL` only after that.
-- Connection modes: USB and Wi-Fi (ADB over TCP/IP) as the primary flow, with optional Tailscale mode for remote access.
-- UI strings are concise, honest English. Follow the Native macOS Anti-Slop Quality Gate: calm dark palette, 1px Divider, 6-8 pt radius, emerald = active/start, soft red = stop/record, amber = warning, `.monospacedDigit()` for numbers, `.accessibilityLabel` on icon-only buttons, honor `accessibilityReduceMotion`.
-- Run `adb`/`tailscale`/other external commands asynchronously with timeouts; never block the main thread.
-- Verify every `scrcpy` flag against `scrcpy --help` (saved copy: `docs/scrcpy-help.txt`; regenerate if missing) before using it.
-- Never commit or log secrets (`adbkey`, PINs, personal IPs, or device serials).
-- Finish each mission with a passing build, a short summary of what changed, and one git commit.
-- Auto-reconnect: `stopRequestedByUser` marks an intentional stop; anything that stops or restarts `scrcpy` on purpose must set it first, otherwise the session is treated as a drop and relaunched.
-- Protected package: never offer or run force-stop / clear data / uninstall on `com.tailscale.ipn` (it may be the user's remote link to the device).
-- `Sources/MirandroStatusFile.swift` — Application Support file helper (atomic temp+rename, chmod 600) and fixed-schema `status.json` writer with JSON nulls; written from existing ticks (on state change, max every 10 s) plus `appRunning: false` on quit.
-- `Sources/MirandroHistory.swift` — JSONL session history store (append, launch trim 90 days / 5 MB, clear), per-session running aggregates, 7-day summary, and 3-section Markdown export; never stores PINs or keys.
-- `Sources/MirandroHistoryViews.swift` — History sheet (last 30 sessions) and Markdown export sheet (range picker + `NSSavePanel`) for the History section in Advanced.
-- `scripts/mirandro` — bash + `/usr/bin/python3` CLI (`status`, `status --json`, `get`, `battery`, `open`, `start|stop|screenshot`, `help`); `scripts/build_app.sh` copies it to `Mirandro.app/Contents/Resources/mirandro` and `--install` symlinks `~/.local/bin/mirandro`.
-- `~/Library/Application Support/Mirandro/status.json` — runtime status (0600); CLI exits 2 if missing or if `appRunning` is true and `updatedAt` > 30 s old.
-- `~/Library/Application Support/Mirandro/history/events.jsonl` — runtime JSON Lines event log (folder 0700, file 0600); hooks live in `MirandroStore`/`MirandroEngine`; no per-sample logging and no secrets.
+- Unified cross-platform desktop app (**Windows, Linux, macOS**) built with **Tauri v2 (Rust)** backend and **Svelte 5 + TypeScript + Tailwind CSS + Vite** frontend.
+- The legacy macOS-only SwiftUI v1.0 codebase is archived on the `v1-macos-swift` branch. Active v2.0 development lives on `v2-dev`.
+- Repository layout:
+  - `src/`: Svelte + TypeScript + Tailwind CSS frontend (`App.svelte`, `main.ts`, `app.css`, `lib/`).
+  - `src-tauri/`: Rust backend (`Cargo.toml`, `tauri.conf.json`, `capabilities/`, `icons/`, `src/main.rs`, `src/lib.rs`, `src/dependencies.rs`).
+  - `docs/scrcpy-help.txt`: verified `scrcpy` CLI reference (keep flags aligned with it).
+  - `Resources/Fonts/`: Ubuntu font family assets retained for optional bundling.
+  - `.github/workflows/ci.yml`: cross-platform CI matrix (`macos-latest`, `ubuntu-latest`, `windows-latest`).
+- External tools: `scrcpy` and `adb` are installed externally by the user and located via `PATH` (with graceful platform fallbacks such as Homebrew paths on macOS when launched outside a shell).
+- Cross-platform rules (strict):
+  - Never make macOS-only assumptions (no `/usr/bin/script`, hardcoded `/tmp` paths, or POSIX-only commands without Windows equivalents).
+  - On Windows, every spawned background subprocess (`adb`, `scrcpy`, `where`, etc.) MUST set `CREATE_NO_WINDOW` (`0x08000000`) via `std::os::windows::process::CommandExt::creation_flags` gated with `#[cfg(target_os = "windows")]` so console windows never flash.
+  - Keep platform-specific imports and constants cleanly `#[cfg(...)]`-gated so `cargo check` compiles with zero warnings on macOS, Linux, and Windows.
+  - Never block the UI or Tauri async runtime; run blocking subprocesses on `tauri::async_runtime::spawn_blocking` or async process runners with explicit timeouts where appropriate.
+- UI & accessibility discipline:
+  - Concise, honest English copy.
+  - Calm dark palette (`#0b0d11` base, `#12151c` elevated, 1px hairline borders, 6–8 px radius), emerald = ready/active, soft red = stop/missing/error, amber = warning, `.tabular-nums` for versions and live numbers, accessible labels on icon-only controls, and `motion-reduce:` support.
+- Safety & privacy:
+  - Protected package: never offer or run force-stop / clear data / uninstall on `com.tailscale.ipn`.
+  - Never commit or log secrets (`adbkey`, PINs, personal IPs, device serials, or personal machine paths).
+- Verification commands:
+  - Frontend typecheck & build: `npm run check` and `npm run build`
+  - Rust backend check & tests: `cargo check --manifest-path src-tauri/Cargo.toml` and `cargo test --manifest-path src-tauri/Cargo.toml`
+- Finish each mission with passing frontend and Rust checks (zero errors/warnings), a concise summary of what changed, and one clean git commit.

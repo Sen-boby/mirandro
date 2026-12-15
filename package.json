@@ -1,0 +1,31 @@
+{
+  "name": "mirandro",
+  "private": true,
+  "version": "2.0.0-beta.2",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "stage:placeholder": "node scripts/stage-engine.mjs --placeholder --target all",
+    "stage:ensure": "node scripts/stage-engine.mjs --placeholder --target all --if-missing",
+    "test:staging": "node --test scripts/stage-engine.test.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.2.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^5.0.0",
+    "@tauri-apps/cli": "^2.2.0",
+    "autoprefixer": "^10.4.20",
+    "postcss": "^8.4.49",
+    "svelte": "^5.19.0",
+    "svelte-check": "^4.1.0",
+    "tailwindcss": "^3.4.17",
+    "tslib": "^2.8.1",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.11"
+  }
+}

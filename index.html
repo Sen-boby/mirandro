@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mirandro</title>
+    <script>
+      (function () {
+        var key = 'mirandro-theme';
+        var pref = 'system';
+        try {
+          var saved = localStorage.getItem(key);
+          if (saved === 'light' || saved === 'dark' || saved === 'system') {
+            pref = saved;
+          }
+        } catch (e) {
+          // Ignore storage read errors before paint.
+        }
+        var prefersDark =
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(prefers-color-scheme: dark)').matches;
+        var resolved = pref === 'system' ? (prefersDark ? 'dark' : 'light') : pref;
+        var root = document.documentElement;
+        root.dataset.theme = resolved;
+        root.style.colorScheme = resolved;
+      })();
+    </script>
+  </head>
+  <body class="antialiased">
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

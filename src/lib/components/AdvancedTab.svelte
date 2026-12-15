@@ -4,6 +4,7 @@
     DependencyStatus,
     EnginePreference,
     EngineStatus,
+    ThemePreference,
     WifiNotice,
   } from '../types';
 
@@ -17,6 +18,7 @@
     engineError: string | null;
     installHint: string;
     osName: string;
+    themePreference: ThemePreference;
     wifiHost: string;
     wifiPort: string;
     parsedWifiPort: number | null;
@@ -28,6 +30,7 @@
     isSessionActive: boolean;
     openingFolder: boolean;
     recordOpenError: string | null;
+    onSetThemePreference: (preference: ThemePreference) => void;
     onChangeWifiHost: (value: string) => void;
     onChangeWifiPort: (value: string) => void;
     onProbeTcp: () => void;
@@ -51,6 +54,7 @@
     engineError,
     installHint,
     osName,
+    themePreference,
     wifiHost,
     wifiPort,
     parsedWifiPort,
@@ -62,6 +66,7 @@
     isSessionActive,
     openingFolder,
     recordOpenError,
+    onSetThemePreference,
     onChangeWifiHost,
     onChangeWifiPort,
     onProbeTcp,
@@ -74,6 +79,12 @@
     onSetEnginePreference,
     onRecheckEngine,
   }: Props = $props();
+
+  const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
+    { id: 'system', label: 'System' },
+    { id: 'light', label: 'Daylight' },
+    { id: 'dark', label: 'Night' },
+  ];
 
   let activeRecordDir = $derived(customRecordDir.trim() || defaultRecordDir);
   let activePreference = $derived<EnginePreference>(engineStatus?.preference ?? 'auto');
@@ -91,8 +102,8 @@
     if (!engineStatus) {
       return {
         label: 'Checking',
-        dot: 'bg-zinc-500',
-        pill: 'border-white/[0.08] bg-surface-card text-zinc-400',
+        dot: 'bg-ink-secondary',
+        pill: 'border-line-subtle bg-tray text-ink-secondary',
       };
     }
 
@@ -100,254 +111,112 @@
       case 'bundled':
         return {
           label: 'Bundled',
-          dot: 'bg-emerald-400',
-          pill: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+          dot: 'bg-live',
+          pill: 'border-live-border bg-live-bg text-live',
         };
       case 'system_path':
         return engineStatus.fallbackReason
           ? {
               label: 'System PATH',
-              dot: 'bg-amber-400',
-              pill: 'border-amber-500/30 bg-amber-500/15 text-amber-200',
+              dot: 'bg-warn',
+              pill: 'border-warn-border bg-warn-bg text-warn',
             }
           : {
               label: 'System PATH',
-              dot: 'bg-emerald-400',
-              pill: 'border-white/[0.1] bg-surface-card text-zinc-200',
+              dot: 'bg-live',
+              pill: 'border-line-subtle bg-card text-ink-primary',
             };
       case 'unavailable':
         return {
           label: 'Unavailable',
-          dot: 'bg-rose-400',
-          pill: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+          dot: 'bg-danger',
+          pill: 'border-danger-border bg-danger-bg text-danger',
         };
     }
   });
+
+  function handleThemeKeydown(event: KeyboardEvent, index: number) {
+    let nextIndex: number | null = null;
+    if (event.key === 'ArrowRight') {
+      nextIndex = (index + 1) % THEME_OPTIONS.length;
+    } else if (event.key === 'ArrowLeft') {
+      nextIndex = (index - 1 + THEME_OPTIONS.length) % THEME_OPTIONS.length;
+    } else if (event.key === 'Home') {
+      nextIndex = 0;
+    } else if (event.key === 'End') {
+      nextIndex = THEME_OPTIONS.length - 1;
+    }
+
+    if (nextIndex !== null) {
+      event.preventDefault();
+      const next = THEME_OPTIONS[nextIndex].id;
+      onSetThemePreference(next);
+      document.getElementById(`theme-opt-${next}`)?.focus();
+    }
+  }
 </script>
 
 <div
   id="panel-advanced"
   role="tabpanel"
   aria-labelledby="tab-advanced"
-  class="flex flex-col gap-4"
+  class="flex flex-col gap-3"
 >
-  <!-- Wi-Fi & TCP/IP Connection -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="wifi-heading"
-  >
-    <div class="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-2.5">
-      <h2 id="wifi-heading" class="text-sm font-medium text-zinc-100">
-        Wi-Fi &amp; TCP/IP Connection
+  <!-- Appearance -->
+  <section class="ui-card flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="appearance-heading">
+    <div class="min-w-0">
+      <h2 id="appearance-heading" class="text-[14px] font-semibold text-ink-primary">
+        Appearance
       </h2>
-      {#if readyUsbDevice}
-        <span class="text-[11px] text-zinc-500">
-          USB ready:
-          <span class="font-mono text-zinc-400">
-            {readyUsbDevice.model ?? readyUsbDevice.serial}
-          </span>
-        </span>
-      {/if}
-    </div>
-
-    <div class="p-4">
-      <div class="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          value={wifiHost}
-          oninput={(e) => onChangeWifiHost((e.currentTarget as HTMLInputElement).value)}
-          placeholder="Auto-filled via USB (e.g. 10.0.0.25)"
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Wi-Fi host"
-          class="min-w-[180px] flex-1 rounded-md border border-white/[0.1] bg-surface-base px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40"
-        />
-
-        {#if readyUsbDevice}
-          <button
-            type="button"
-            onclick={onDetectWifiIp}
-            disabled={wifiBusy !== null || !adbAvailable}
-            title={`Detect Wi-Fi IP from ${readyUsbDevice.model ?? readyUsbDevice.serial}`}
-            class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {wifiBusy === 'detect' ? 'Detecting...' : 'Detect IP'}
-          </button>
-        {/if}
-
-        <input
-          type="text"
-          inputmode="numeric"
-          maxlength={5}
-          value={wifiPort}
-          oninput={(e) => onChangeWifiPort((e.currentTarget as HTMLInputElement).value)}
-          placeholder="5555"
-          aria-label="Wi-Fi port"
-          class="w-20 rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 tabular-nums placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40"
-        />
-
-        <button
-          type="button"
-          onclick={onProbeTcp}
-          disabled={wifiBusy !== null || !wifiHost.trim() || parsedWifiPort === null}
-          class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {wifiBusy === 'probe' ? 'Probing...' : 'Probe'}
-        </button>
-
-        <button
-          type="button"
-          onclick={onConnectWifi}
-          disabled={wifiBusy !== null ||
-            !adbAvailable ||
-            !wifiHost.trim() ||
-            parsedWifiPort === null}
-          class="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {wifiBusy === 'connect' ? 'Connecting...' : 'Connect Wi-Fi'}
-        </button>
-
-        <button
-          type="button"
-          onclick={onEnableTcpip}
-          disabled={wifiBusy !== null ||
-            !adbAvailable ||
-            !readyUsbDevice ||
-            parsedWifiPort === null}
-          title={readyUsbDevice
-            ? `Enable ADB over TCP/IP on ${readyUsbDevice.serial}`
-            : 'Connect an authorized USB device first'}
-          class="rounded-md border border-white/[0.1] bg-surface-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {wifiBusy === 'tcpip' ? 'Enabling...' : 'Enable TCP/IP'}
-        </button>
-      </div>
-
-      <p class="mt-2 text-[11px] text-zinc-500">
-        Connect via USB and click <span class="text-zinc-300">Enable TCP/IP</span> to fill this
-        IP automatically, then unplug USB and click <span class="text-zinc-300">Connect Wi-Fi</span>.
+      <p class="mt-0.5 text-[12px] text-ink-secondary">
+        Follow host OS theme or lock Mirandro to Daylight or Night.
       </p>
-
-      {#if wifiNotice}
-        <div
-          class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {wifiNotice.tone ===
-          'success'
-            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
-            : wifiNotice.tone === 'warning'
-              ? 'border-amber-500/25 bg-amber-500/10 text-amber-200'
-              : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
-          role={wifiNotice.tone === 'error' ? 'alert' : 'status'}
-        >
-          <span>{wifiNotice.text}</span>
-          {#if wifiNotice.meta}
-            <span class="font-mono text-[11px] opacity-80 tabular-nums">{wifiNotice.meta}</span>
-          {/if}
-        </div>
-      {/if}
-    </div>
-  </section>
-
-  <!-- Recording Output Settings -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="recording-heading"
-  >
-    <div class="flex items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-2.5">
-      <h2 id="recording-heading" class="text-sm font-medium text-zinc-100">Recording Output</h2>
-      <span class="font-mono text-[11px] text-zinc-500">mirandro-YYYYMMDD-HHMMSS.mkv</span>
     </div>
 
-    <div class="space-y-2.5 p-4">
-      <div class="flex flex-wrap items-center gap-2">
-        <input
-          type="text"
-          value={customRecordDir}
-          disabled={isSessionActive}
-          oninput={(e) => onChangeCustomRecordDir((e.currentTarget as HTMLInputElement).value)}
-          placeholder={defaultRecordDir ?? 'Default Videos/Mirandro directory'}
-          autocomplete="off"
-          spellcheck="false"
-          aria-label="Recordings directory override"
-          class="min-w-[220px] flex-1 rounded-md border border-white/[0.1] bg-surface-base px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
-        />
-
-        {#if customRecordDir.trim().length > 0}
-          <button
-            type="button"
-            disabled={isSessionActive}
-            onclick={onResetRecordDir}
-            class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Use Default
-          </button>
-        {/if}
-
+    <div
+      role="radiogroup"
+      aria-labelledby="appearance-heading"
+      class="ui-segment-track h-[34px]"
+    >
+      {#each THEME_OPTIONS as option, index (option.id)}
+        {@const checked = themePreference === option.id}
         <button
+          id={`theme-opt-${option.id}`}
           type="button"
-          onclick={() => {
-            if (activeRecordDir) {
-              onOpenRecordFolder(activeRecordDir);
-            }
-          }}
-          disabled={!activeRecordDir || openingFolder}
-          class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          role="radio"
+          aria-checked={checked}
+          tabindex={checked ? 0 : -1}
+          onclick={() => onSetThemePreference(option.id)}
+          onkeydown={(e) => handleThemeKeydown(e, index)}
+          class="ui-segment-btn h-full px-3 py-0"
         >
-          <svg
-            class="h-3.5 w-3.5"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-            />
-          </svg>
-          <span>Open Folder</span>
+          {option.label}
         </button>
-      </div>
-
-      {#if recordOpenError}
-        <div
-          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          {recordOpenError}
-        </div>
-      {/if}
-
-      <p class="text-[11px] text-zinc-500">
-        {#if defaultRecordDir}
-          Default folder: <code class="font-mono text-zinc-400">{defaultRecordDir}</code>.
-        {/if}
-        Recordings use <code class="font-mono text-zinc-400">.mkv</code> and finalize cleanly via
-        graceful shutdown.
-      </p>
+      {/each}
     </div>
   </section>
 
   <!-- Engine Source -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="engine-source-heading"
-  >
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-2.5">
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="engine-source-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
       <div class="flex flex-wrap items-center gap-2">
-        <h2 id="engine-source-heading" class="text-sm font-medium text-zinc-100">Engine Source</h2>
+        <h2 id="engine-source-heading" class="text-[14px] font-semibold text-ink-primary">
+          Engine Source
+        </h2>
         <span
-          class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium {activeSourceBadge.pill}"
+          class="inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[11px] font-medium {activeSourceBadge.pill}"
           role="status"
           aria-live="polite"
           aria-label="Active engine source: {activeSourceBadge.label}"
         >
-          <span class="h-1.5 w-1.5 shrink-0 rounded-full {activeSourceBadge.dot}" aria-hidden="true"></span>
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full {activeSourceBadge.dot}"
+            aria-hidden="true"
+          ></span>
           <span>{activeSourceBadge.label}</span>
         </span>
         <span
-          class="rounded-md border border-white/[0.08] bg-surface-card px-2 py-0.5 text-[11px] text-zinc-400"
+          class="rounded-xs border border-line-subtle bg-tray px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary"
         >
           {osName}
         </span>
@@ -358,159 +227,362 @@
         onclick={onRecheckEngine}
         disabled={recheckingEngine}
         aria-label="Recheck Engine"
-        class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        class="ui-btn-secondary"
       >
         {recheckingEngine ? 'Rechecking...' : 'Recheck Engine'}
       </button>
     </div>
 
-    <div class="space-y-3 p-4">
-      <!-- Preference Segmented Control -->
-      <div class="flex flex-wrap items-center justify-between gap-3">
-        <span id="engine-preference-label" class="text-xs text-zinc-400">
-          Binary resolution mode
-        </span>
-        <div
-          role="radiogroup"
-          aria-labelledby="engine-preference-label"
-          class="inline-flex rounded-md border border-white/[0.08] bg-surface-base p-0.5"
+    <!-- Binary Resolution Mode -->
+    <div class="flex flex-wrap items-center justify-between gap-2.5">
+      <span id="engine-preference-label" class="text-[12.5px] text-ink-secondary">
+        Binary resolution mode
+      </span>
+      <div
+        role="radiogroup"
+        aria-labelledby="engine-preference-label"
+        class="ui-segment-track h-[34px]"
+      >
+        <button
+          type="button"
+          role="radio"
+          aria-checked={activePreference === 'auto'}
+          disabled={recheckingEngine}
+          onclick={() => onSetEnginePreference('auto')}
+          class="ui-segment-btn h-full px-3 py-0"
         >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={activePreference === 'auto'}
-            disabled={recheckingEngine}
-            onclick={() => onSetEnginePreference('auto')}
-            class="rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50 {activePreference ===
-            'auto'
-              ? 'bg-emerald-500/20 text-emerald-200'
-              : 'text-zinc-400 hover:text-zinc-200'}"
-          >
-            Auto (Bundled)
-          </button>
-          <button
-            type="button"
-            role="radio"
-            aria-checked={activePreference === 'system_path'}
-            disabled={recheckingEngine}
-            onclick={() => onSetEnginePreference('system_path')}
-            class="rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50 {activePreference ===
-            'system_path'
-              ? 'bg-emerald-500/20 text-emerald-200'
-              : 'text-zinc-400 hover:text-zinc-200'}"
-          >
-            System PATH
-          </button>
+          Auto (Bundled)
+        </button>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={activePreference === 'system_path'}
+          disabled={recheckingEngine}
+          onclick={() => onSetEnginePreference('system_path')}
+          class="ui-segment-btn h-full px-3 py-0"
+        >
+          System PATH
+        </button>
+      </div>
+    </div>
+
+    <!-- Detected Binaries -->
+    <div class="divide-y divide-line-subtle border-t border-line-subtle pt-1 text-[12px]">
+      <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <div class="flex items-center gap-2">
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+              ? 'bg-ink-muted'
+              : scrcpyAvailable
+                ? 'bg-live'
+                : 'bg-danger'}"
+            aria-hidden="true"
+          ></span>
+          <span class="font-mono font-medium text-ink-primary">scrcpy</span>
+          <span class="font-mono text-ink-secondary tabular-nums">
+            {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+              checking...
+            {:else if scrcpyAvailable}
+              {scrcpyVersion ?? 'available'}
+            {:else}
+              unavailable
+            {/if}
+          </span>
         </div>
+        {#if engineStatus?.scrcpyPath}
+          <span
+            class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
+            title={engineStatus.scrcpyPath}
+          >
+            {engineStatus.scrcpyPath}
+          </span>
+        {/if}
       </div>
 
-      <!-- Detected Binaries -->
-      <div class="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-2 text-xs">
-        <div class="flex flex-wrap items-center justify-between gap-2 py-1.5">
-          <div class="flex items-center gap-2">
-            <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
-                ? 'bg-zinc-500'
-                : scrcpyAvailable
-                  ? 'bg-emerald-400'
-                  : 'bg-rose-400'}"
-              aria-hidden="true"
-            ></span>
-            <span class="font-mono font-medium text-zinc-200">scrcpy</span>
-            <span class="font-mono text-zinc-300 tabular-nums">
-              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
-                checking...
-              {:else if scrcpyAvailable}
-                {scrcpyVersion ?? 'available'}
-              {:else}
-                unavailable
-              {/if}
-            </span>
-          </div>
-          {#if engineStatus?.scrcpyPath}
-            <span
-              class="max-w-[320px] truncate font-mono text-[11px] text-zinc-500"
-              title={engineStatus.scrcpyPath}
-            >
-              {engineStatus.scrcpyPath}
-            </span>
-          {/if}
+      <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+        <div class="flex items-center gap-2">
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+              ? 'bg-ink-muted'
+              : adbAvailable
+                ? 'bg-live'
+                : 'bg-danger'}"
+            aria-hidden="true"
+          ></span>
+          <span class="font-mono font-medium text-ink-primary">adb</span>
+          <span class="font-mono text-ink-secondary tabular-nums">
+            {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+              checking...
+            {:else if adbAvailable}
+              {adbVersion ?? 'available'}
+            {:else}
+              unavailable
+            {/if}
+          </span>
         </div>
-
-        <div class="flex flex-wrap items-center justify-between gap-2 py-1.5">
-          <div class="flex items-center gap-2">
-            <span
-              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
-                ? 'bg-zinc-500'
-                : adbAvailable
-                  ? 'bg-emerald-400'
-                  : 'bg-rose-400'}"
-              aria-hidden="true"
-            ></span>
-            <span class="font-mono font-medium text-zinc-200">adb</span>
-            <span class="font-mono text-zinc-300 tabular-nums">
-              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
-                checking...
-              {:else if adbAvailable}
-                {adbVersion ?? 'available'}
-              {:else}
-                unavailable
-              {/if}
-            </span>
-          </div>
-          {#if engineStatus?.adbPath}
-            <span
-              class="max-w-[320px] truncate font-mono text-[11px] text-zinc-500"
-              title={engineStatus.adbPath}
-            >
-              {engineStatus.adbPath}
-            </span>
-          {/if}
-        </div>
+        {#if engineStatus?.adbPath}
+          <span
+            class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
+            title={engineStatus.adbPath}
+          >
+            {engineStatus.adbPath}
+          </span>
+        {/if}
       </div>
+    </div>
 
-      <!-- Fallback Notice -->
-      {#if engineStatus?.fallbackReason}
-        <div
-          class="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-          role="status"
-        >
-          Bundled fallback: {engineStatus.fallbackReason}
-        </div>
-      {/if}
+    <!-- Fallback Notice -->
+    {#if engineStatus?.fallbackReason}
+      <div
+        class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
+        role="status"
+      >
+        Bundled fallback: {engineStatus.fallbackReason}
+      </div>
+    {/if}
 
-      <!-- Unavailable / IPC Error Banner -->
-      {#if engineStatus?.activeSource === 'unavailable' && engineStatus.errorMessage}
-        <div
-          class="space-y-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          <p>{engineStatus.errorMessage}</p>
-          <p class="text-[11px] text-rose-200/90">
-            Install on PATH and click Recheck Engine:
-            <code class="ml-1 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-rose-100">
-              {installHint}
-            </code>
-          </p>
-        </div>
-      {:else if combinedEngineError}
-        <div
-          class="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          {combinedEngineError}
-        </div>
-      {:else if missingDeps}
-        <div
-          class="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
-          role="status"
-        >
-          Install missing tools and click Recheck Engine:
-          <code class="ml-1.5 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
+    <!-- Unavailable / IPC Error Banner -->
+    {#if engineStatus?.activeSource === 'unavailable' && engineStatus.errorMessage}
+      <div
+        class="space-y-1.5 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        <p>{engineStatus.errorMessage}</p>
+        <p class="text-[11.5px]">
+          Install on PATH and click Recheck Engine:
+          <code
+            class="ml-1 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+          >
             {installHint}
           </code>
-        </div>
+        </p>
+      </div>
+    {:else if combinedEngineError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        {combinedEngineError}
+      </div>
+    {:else if missingDeps}
+      <div
+        class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
+        role="status"
+      >
+        Install missing tools and click Recheck Engine:
+        <code
+          class="ml-1.5 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+        >
+          {installHint}
+        </code>
+      </div>
+    {/if}
+  </section>
+
+  <!-- Wi-Fi & TCP/IP Connection -->
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="wifi-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="wifi-heading" class="text-[14px] font-semibold text-ink-primary">
+        Wi-Fi &amp; TCP/IP Connection
+      </h2>
+      {#if readyUsbDevice}
+        <span class="text-[11.5px] text-ink-muted">
+          USB ready:
+          <span class="font-mono font-medium text-ink-secondary">
+            {readyUsbDevice.model ?? readyUsbDevice.serial}
+          </span>
+        </span>
       {/if}
     </div>
+
+    <div class="flex flex-wrap items-end gap-2">
+      <div class="flex min-w-[170px] flex-1 flex-col gap-1">
+        <label for="wifi-host-input" class="text-[11.5px] font-medium text-ink-secondary">
+          Host / IP
+        </label>
+        <input
+          id="wifi-host-input"
+          type="text"
+          value={wifiHost}
+          oninput={(e) => onChangeWifiHost((e.currentTarget as HTMLInputElement).value)}
+          placeholder="Auto-filled via USB (e.g. 10.0.0.25)"
+          autocomplete="off"
+          spellcheck="false"
+          class="ui-input h-[32px] px-2.5 font-mono"
+        />
+      </div>
+
+      <div class="flex w-[76px] flex-col gap-1">
+        <label for="wifi-port-input" class="text-[11.5px] font-medium text-ink-secondary">
+          Port
+        </label>
+        <input
+          id="wifi-port-input"
+          type="text"
+          inputmode="numeric"
+          maxlength={5}
+          value={wifiPort}
+          oninput={(e) => onChangeWifiPort((e.currentTarget as HTMLInputElement).value)}
+          placeholder="5555"
+          class="ui-input h-[32px] px-2.5 font-mono tabular-nums"
+        />
+      </div>
+
+      {#if readyUsbDevice}
+        <button
+          type="button"
+          onclick={onDetectWifiIp}
+          disabled={wifiBusy !== null || !adbAvailable}
+          title={`Detect Wi-Fi IP from ${readyUsbDevice.model ?? readyUsbDevice.serial}`}
+          class="ui-btn-secondary h-[32px]"
+        >
+          {wifiBusy === 'detect' ? 'Detecting...' : 'Detect IP'}
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        onclick={onProbeTcp}
+        disabled={wifiBusy !== null || !wifiHost.trim() || parsedWifiPort === null}
+        class="ui-btn-secondary h-[32px]"
+      >
+        {wifiBusy === 'probe' ? 'Probing...' : 'Probe'}
+      </button>
+
+      <button
+        type="button"
+        onclick={onConnectWifi}
+        disabled={wifiBusy !== null ||
+          !adbAvailable ||
+          !wifiHost.trim() ||
+          parsedWifiPort === null}
+        class="ui-btn-primary h-[32px] px-3 text-[12px]"
+      >
+        {wifiBusy === 'connect' ? 'Connecting...' : 'Connect Wi-Fi'}
+      </button>
+
+      <button
+        type="button"
+        onclick={onEnableTcpip}
+        disabled={wifiBusy !== null ||
+          !adbAvailable ||
+          !readyUsbDevice ||
+          parsedWifiPort === null}
+        title={readyUsbDevice
+          ? `Enable ADB over TCP/IP on ${readyUsbDevice.serial}`
+          : 'Connect an authorized USB device first'}
+        class="ui-btn-secondary h-[32px]"
+      >
+        {wifiBusy === 'tcpip' ? 'Enabling...' : 'Enable TCP/IP'}
+      </button>
+    </div>
+
+    <p class="text-[11.5px] text-ink-muted">
+      Connect via USB and click
+      <span class="font-medium text-ink-secondary">Enable TCP/IP</span> to fill this IP
+      automatically, then unplug USB and click
+      <span class="font-medium text-ink-secondary">Connect Wi-Fi</span>.
+    </p>
+
+    {#if wifiNotice}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[12px] {wifiNotice.tone ===
+        'success'
+          ? 'border-live-border bg-live-bg text-live'
+          : wifiNotice.tone === 'warning'
+            ? 'border-warn-border bg-warn-bg text-warn'
+            : 'border-danger-border bg-danger-bg text-danger'}"
+        role={wifiNotice.tone === 'error' ? 'alert' : 'status'}
+      >
+        <span>{wifiNotice.text}</span>
+        {#if wifiNotice.meta}
+          <span class="font-mono text-[11.5px] font-medium tabular-nums">{wifiNotice.meta}</span>
+        {/if}
+      </div>
+    {/if}
+  </section>
+
+  <!-- Recording Output Settings -->
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="recording-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="recording-heading" class="text-[14px] font-semibold text-ink-primary">
+        Recording Output
+      </h2>
+      <span class="font-mono text-[11.5px] text-ink-muted">mirandro-YYYYMMDD-HHMMSS.mkv</span>
+    </div>
+
+    <div class="flex flex-wrap items-end gap-2">
+      <div class="flex min-w-[220px] flex-1 flex-col gap-1">
+        <label for="record-dir-input" class="text-[11.5px] font-medium text-ink-secondary">
+          Output directory
+        </label>
+        <input
+          id="record-dir-input"
+          type="text"
+          value={customRecordDir}
+          disabled={isSessionActive}
+          oninput={(e) => onChangeCustomRecordDir((e.currentTarget as HTMLInputElement).value)}
+          placeholder={defaultRecordDir ?? 'Default Videos/Mirandro directory'}
+          autocomplete="off"
+          spellcheck="false"
+          class="ui-input h-[32px] px-2.5 font-mono"
+        />
+      </div>
+
+      {#if customRecordDir.trim().length > 0}
+        <button
+          type="button"
+          disabled={isSessionActive}
+          onclick={onResetRecordDir}
+          class="ui-btn-secondary h-[32px]"
+        >
+          Use Default
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        onclick={() => {
+          if (activeRecordDir) {
+            onOpenRecordFolder(activeRecordDir);
+          }
+        }}
+        disabled={!activeRecordDir || openingFolder}
+        class="ui-btn-secondary h-[32px] shrink-0"
+      >
+        <svg
+          class="h-3.5 w-3.5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+          />
+        </svg>
+        <span>Open Folder</span>
+      </button>
+    </div>
+
+    {#if recordOpenError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        {recordOpenError}
+      </div>
+    {/if}
+
+    <p class="text-[11.5px] text-ink-muted">
+      {#if defaultRecordDir}
+        Default folder: <code class="font-mono text-ink-secondary">{defaultRecordDir}</code>.
+      {/if}
+      Recordings use <code class="font-mono text-ink-secondary">.mkv</code> and finalize cleanly
+      via graceful shutdown.
+    </p>
   </section>
 </div>

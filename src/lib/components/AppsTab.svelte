@@ -86,7 +86,6 @@
     loadError = null;
     try {
       const list = await invoke<string[]>('list_installed_apps', { serial: targetSerial });
-      // Guard against stale async responses if user switched device mid-request.
       if (readySerial === targetSerial) {
         packages = list;
         lastLoadedSerial = targetSerial;
@@ -155,15 +154,15 @@
   id="panel-apps"
   role="tabpanel"
   aria-labelledby="tab-apps"
-  class="flex flex-col gap-3.5"
+  class="flex flex-col gap-3"
 >
   <!-- Safety Notice for VPN / Network-Critical Packages -->
   <div
-    class="flex items-start gap-2.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-200"
+    class="flex items-start gap-2.5 rounded-md border border-warn-border bg-warn-bg px-3.5 py-2.5 text-[12px] text-warn"
     role="note"
   >
     <svg
-      class="mt-0.5 h-4 w-4 shrink-0 text-amber-300"
+      class="mt-0.5 h-4 w-4 shrink-0"
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
@@ -177,14 +176,16 @@
       />
     </svg>
     <p class="leading-relaxed">
-      <span class="font-semibold text-amber-100">Remote VPN safety:</span>
+      <span class="font-semibold">Remote VPN safety:</span>
       Avoid launching or toggling VPN/network-critical apps (such as
-      <code class="rounded bg-surface-base/70 px-1 py-0.5 font-mono text-[11px] text-amber-100">
+      <code
+        class="rounded-xs border border-line-subtle bg-card px-1 py-0.5 font-mono text-[11px] text-ink-primary"
+      >
         {PROTECTED_VPN_PACKAGE}
       </code>)
       over an active remote session.
       {#if isRemoteSession}
-        <span class="font-medium text-amber-100">
+        <span class="font-semibold">
           Protected VPN packages are locked while connected over Wi-Fi.
         </span>
       {:else}
@@ -194,15 +195,14 @@
   </div>
 
   <!-- Virtual Display App Launcher Card -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="apps-heading"
-  >
-    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-2.5">
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="apps-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <h2 id="apps-heading" class="text-sm font-medium text-zinc-100">Virtual Display Apps</h2>
+        <h2 id="apps-heading" class="text-[14px] font-semibold text-ink-primary">
+          Virtual Display Apps
+        </h2>
         <span
-          class="rounded-md border border-white/[0.08] bg-surface-card px-2 py-0.5 text-[11px] font-medium text-zinc-400 tabular-nums"
+          class="inline-flex items-center rounded-xs border border-line-subtle bg-tray px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary tabular-nums"
         >
           {filteredPackages.length}{searchQuery.trim() ? ` / ${packages.length}` : ''}
         </span>
@@ -213,10 +213,10 @@
         onclick={() => refreshPackages()}
         disabled={loading || !readySerial || !adbFound}
         aria-label="Refresh installed apps"
-        class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        class="ui-btn-secondary"
       >
         <svg
-          class="h-3.5 w-3.5 {loading ? 'animate-spin motion-reduce:animate-none' : ''}"
+          class="h-3.5 w-3.5"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -233,11 +233,14 @@
       </button>
     </div>
 
-    <div class="flex flex-col gap-3 p-3.5">
-      <!-- Search / Filter Bar -->
+    <!-- Search / Filter Bar -->
+    <div class="flex flex-col gap-1">
+      <label for="apps-filter-input" class="text-[11.5px] font-medium text-ink-secondary">
+        Filter packages
+      </label>
       <div class="relative flex items-center">
         <svg
-          class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-zinc-500"
+          class="pointer-events-none absolute left-2.5 h-3.5 w-3.5 text-ink-muted"
           viewBox="0 0 24 24"
           fill="none"
           stroke="currentColor"
@@ -248,17 +251,17 @@
           <path stroke-linecap="round" d="m20 20-3.5-3.5" />
         </svg>
         <input
+          id="apps-filter-input"
           type="text"
           value={searchQuery}
           oninput={(e) => {
             searchQuery = (e.currentTarget as HTMLInputElement).value;
           }}
           disabled={!readySerial || packages.length === 0}
-          placeholder="Filter third-party packages (e.g. firefox, music, chat)..."
+          placeholder="Search third-party packages (e.g. firefox, music, chat)..."
           autocomplete="off"
           spellcheck="false"
-          aria-label="Filter installed apps"
-          class="w-full rounded-md border border-white/[0.1] bg-surface-base py-1.5 pl-8 pr-16 font-mono text-xs text-zinc-100 placeholder:font-sans placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-50"
+          class="ui-input h-[32px] w-full pl-8 pr-16 font-mono placeholder:font-sans"
         />
         {#if searchQuery.trim().length > 0}
           <button
@@ -267,145 +270,150 @@
               searchQuery = '';
             }}
             aria-label="Clear search filter"
-            class="absolute right-2 rounded px-1.5 py-0.5 text-[11px] text-zinc-400 transition-colors hover:bg-surface-hover hover:text-zinc-200"
+            class="absolute right-1.5 rounded-xs px-2 py-0.5 text-[11px] font-medium text-ink-secondary transition-colors duration-[150ms] hover:bg-tray hover:text-ink-primary"
           >
             Clear
           </button>
         {/if}
       </div>
-
-      <!-- Launch Status Feedback -->
-      {#if launchNotice}
-        <div
-          class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {launchNotice.tone ===
-          'success'
-            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
-            : launchNotice.tone === 'warning'
-              ? 'border-amber-500/30 bg-amber-500/10 text-amber-200'
-              : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
-          role={launchNotice.tone === 'error' ? 'alert' : 'status'}
-        >
-          <span class="min-w-0 break-words">{launchNotice.text}</span>
-          <button
-            type="button"
-            onclick={() => {
-              launchNotice = null;
-            }}
-            aria-label="Dismiss notification"
-            class="shrink-0 text-[11px] opacity-70 hover:opacity-100"
-          >
-            Dismiss
-          </button>
-        </div>
-      {/if}
-
-      <!-- Package List States -->
-      {#if !readySerial}
-        <div
-          class="rounded-md border border-dashed border-white/[0.1] bg-surface-card/40 px-4 py-6 text-center text-xs text-zinc-400"
-        >
-          Select an authorized ADB device to browse installed third-party apps and launch them in
-          independent virtual displays.
-        </div>
-      {:else if loadError}
-        <div
-          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200"
-          role="alert"
-        >
-          {loadError}
-        </div>
-      {:else if loading && packages.length === 0}
-        <div
-          class="rounded-md border border-white/[0.06] bg-surface-card/40 px-4 py-6 text-center text-xs text-zinc-400"
-        >
-          Querying installed apps from {selectedDevice?.model ?? readySerial}...
-        </div>
-      {:else if packages.length === 0}
-        <div
-          class="rounded-md border border-dashed border-white/[0.1] bg-surface-card/40 px-4 py-6 text-center text-xs text-zinc-400"
-        >
-          No third-party packages found on this device.
-        </div>
-      {:else if filteredPackages.length === 0}
-        <div
-          class="rounded-md border border-dashed border-white/[0.1] bg-surface-card/40 px-4 py-5 text-center text-xs text-zinc-400"
-        >
-          No apps match <code class="font-mono text-zinc-200">{searchQuery.trim()}</code>.
-        </div>
-      {:else}
-        <ul
-          class="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-1"
-          aria-label="Installed third-party Android packages"
-        >
-          {#each filteredPackages as pkg (pkg)}
-            {@const protectedPkg = isProtectedVpn(pkg)}
-            {@const cautionPkg = isNetworkCaution(pkg)}
-            {@const blocked = isLaunchBlocked(pkg)}
-            {@const isLaunching = launchingPackage === pkg}
-            <li>
-              <button
-                type="button"
-                onclick={() => handleLaunchApp(pkg)}
-                disabled={!scrcpyFound || launchingPackage !== null || blocked}
-                title={blocked
-                  ? 'Blocked while connected over a remote Wi-Fi session'
-                  : `Launch ${pkg} in a scrcpy virtual display`}
-                class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed {blocked
-                  ? 'border-amber-500/25 bg-amber-500/[0.06] opacity-75'
-                  : cautionPkg
-                    ? 'border-amber-500/25 bg-surface-card hover:bg-amber-500/[0.08]'
-                    : 'border-white/[0.08] bg-surface-card hover:border-emerald-500/35 hover:bg-surface-hover'}"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="flex flex-wrap items-center gap-2">
-                    <span class="truncate text-xs font-medium text-zinc-100">
-                      {shortLabel(pkg)}
-                    </span>
-                    {#if protectedPkg}
-                      <span
-                        class="rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200"
-                      >
-                        Protected VPN
-                      </span>
-                    {:else if cautionPkg}
-                      <span
-                        class="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300"
-                      >
-                        VPN / Network
-                      </span>
-                    {/if}
-                  </div>
-                  <p class="truncate font-mono text-[11px] text-zinc-400">
-                    {pkg}
-                  </p>
-                </div>
-
-                <span
-                  class="shrink-0 rounded-md border px-2.5 py-1 text-[11px] font-medium {blocked
-                    ? 'border-amber-500/30 bg-surface-base/70 text-amber-300'
-                    : isLaunching
-                      ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200'
-                      : 'border-white/[0.1] bg-surface-base/80 text-zinc-200'}"
-                >
-                  {#if blocked}
-                    Protected
-                  {:else if isLaunching}
-                    Launching...
-                  {:else}
-                    Launch
-                  {/if}
-                </span>
-              </button>
-            </li>
-          {/each}
-        </ul>
-      {/if}
     </div>
 
+    <!-- Launch Status Feedback -->
+    {#if launchNotice}
+      <div
+        class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-[12px] {launchNotice.tone ===
+        'success'
+          ? 'border-live-border bg-live-bg text-live'
+          : launchNotice.tone === 'warning'
+            ? 'border-warn-border bg-warn-bg text-warn'
+            : 'border-danger-border bg-danger-bg text-danger'}"
+        role={launchNotice.tone === 'error' ? 'alert' : 'status'}
+      >
+        <span class="min-w-0 break-words">{launchNotice.text}</span>
+        <button
+          type="button"
+          onclick={() => {
+            launchNotice = null;
+          }}
+          aria-label="Dismiss notification"
+          class="shrink-0 text-[11.5px] font-semibold underline-offset-2 hover:underline"
+        >
+          Dismiss
+        </button>
+      </div>
+    {/if}
+
+    <!-- Package List States -->
+    {#if !readySerial}
+      <div
+        class="rounded-md border border-dashed border-line-strong bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
+      >
+        Select an authorized ADB device to browse installed third-party apps and launch them in
+        independent virtual displays.
+      </div>
+    {:else if loadError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2.5 text-[12px] text-danger"
+        role="alert"
+      >
+        {loadError}
+      </div>
+    {:else if loading && packages.length === 0}
+      <div
+        class="rounded-md border border-line-subtle bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
+      >
+        Querying installed apps from {selectedDevice?.model ?? readySerial}...
+      </div>
+    {:else if packages.length === 0}
+      <div
+        class="rounded-md border border-dashed border-line-strong bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
+      >
+        No third-party packages found on this device. Click Refresh to query again.
+      </div>
+    {:else if filteredPackages.length === 0}
+      <div
+        class="rounded-md border border-dashed border-line-strong bg-window px-4 py-5 text-center text-[12.5px] text-ink-secondary"
+      >
+        No apps match
+        <code class="font-mono font-medium text-ink-primary">{searchQuery.trim()}</code>.
+        Clear the filter to see all {packages.length} installed packages.
+      </div>
+    {:else}
+      <ul
+        class="flex max-h-[320px] flex-col gap-1.5 overflow-y-auto pr-1"
+        aria-label="Installed third-party Android packages"
+      >
+        {#each filteredPackages as pkg (pkg)}
+          {@const protectedPkg = isProtectedVpn(pkg)}
+          {@const cautionPkg = isNetworkCaution(pkg)}
+          {@const blocked = isLaunchBlocked(pkg)}
+          {@const isLaunching = launchingPackage === pkg}
+          <li>
+            <button
+              type="button"
+              onclick={() => handleLaunchApp(pkg)}
+              disabled={!scrcpyFound || launchingPackage !== null || blocked}
+              title={blocked
+                ? 'Blocked while connected over a remote Wi-Fi session'
+                : `Launch ${pkg} in a scrcpy virtual display`}
+              class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors duration-[150ms] disabled:opacity-60 {blocked
+                ? 'border-warn-border bg-warn-bg'
+                : cautionPkg
+                  ? 'border-warn-border bg-window hover:bg-card-hover'
+                  : 'border-line-subtle bg-window hover:border-line-strong hover:bg-card-hover'}"
+            >
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-[13px] font-medium text-ink-primary">
+                    {shortLabel(pkg)}
+                  </span>
+                  {#if protectedPkg}
+                    <span
+                      class="rounded-xs border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11px] font-medium text-warn"
+                    >
+                      Protected VPN
+                    </span>
+                  {:else if cautionPkg}
+                    <span
+                      class="rounded-xs border border-warn-border bg-warn-bg px-1.5 py-0.5 text-[11px] font-medium text-warn"
+                    >
+                      VPN / Network
+                    </span>
+                  {/if}
+                </div>
+                <p class="mt-0.5 truncate font-mono text-[11.5px] text-ink-secondary">
+                  {pkg}
+                </p>
+              </div>
+
+              <span
+                class="shrink-0 rounded-sm border px-2.5 py-1 text-[11.5px] font-medium {blocked
+                  ? 'border-warn-border bg-card text-warn'
+                  : isLaunching
+                    ? 'border-line-selected bg-selected text-accent-text'
+                    : 'border-line-strong bg-card text-ink-primary'}"
+              >
+                {#if blocked}
+                  Protected
+                {:else if isLaunching}
+                  Launching...
+                {:else}
+                  Launch
+                {/if}
+              </span>
+            </button>
+          </li>
+        {/each}
+      </ul>
+    {/if}
+
     <div
-      class="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.08] bg-surface-card/40 px-4 py-2 text-[11px] text-zinc-500"
+      class="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle pt-2.5 text-[11.5px] text-ink-muted"
     >
-      <span>Opens each app in its own <code class="font-mono text-zinc-400">scrcpy --new-display</code> window.</span>
+      <span>
+        Opens each app in its own
+        <code class="font-mono text-ink-secondary">scrcpy --new-display</code> window.
+      </span>
       <span class="tabular-nums">Uses active quality &amp; audio settings</span>
     </div>
   </section>

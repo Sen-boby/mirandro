@@ -116,6 +116,10 @@ export interface TelemetrySnapshot {
 
 export type TabId = 'control' | 'apps' | 'files' | 'advanced';
 
+export type ThemePreference = 'system' | 'light' | 'dark';
+
+export type ResolvedTheme = 'light' | 'dark';
+
 export interface WifiNotice {
   tone: 'success' | 'warning' | 'error';
   text: string;

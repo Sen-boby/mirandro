@@ -12,28 +12,28 @@
     if (session.status === 'live') {
       return {
         label: telemetry.fps !== null ? `${telemetry.fps} fps` : 'Live',
-        dot: 'bg-emerald-400',
-        tone: 'text-emerald-300',
+        dot: 'bg-live',
+        tone: 'text-live',
       };
     }
     if (session.status === 'connecting') {
       return {
         label: 'Connecting',
-        dot: 'bg-amber-400 animate-pulse motion-reduce:animate-none',
-        tone: 'text-amber-300',
+        dot: 'bg-warn',
+        tone: 'text-warn',
       };
     }
     if (session.status === 'error') {
       return {
         label: 'Error',
-        dot: 'bg-rose-400',
-        tone: 'text-rose-300',
+        dot: 'bg-danger',
+        tone: 'text-danger',
       };
     }
     return {
       label: 'Idle',
-      dot: 'bg-zinc-500',
-      tone: 'text-zinc-300',
+      dot: 'bg-ink-muted',
+      tone: 'text-ink-secondary',
     };
   });
 
@@ -44,20 +44,20 @@
     if (telemetry.active && !telemetry.is_wifi) {
       return 'USB';
     }
-    return '—';
+    return '--';
   });
 
   let pingTone = $derived.by(() => {
     if (telemetry.ping_ms === null) {
-      return 'text-zinc-400';
+      return 'text-ink-muted';
     }
-    if (telemetry.ping_ms <= 25) {
-      return 'text-emerald-300';
+    if (telemetry.ping_ms < 30) {
+      return 'text-live';
     }
     if (telemetry.ping_ms <= 80) {
-      return 'text-amber-300';
+      return 'text-warn';
     }
-    return 'text-rose-300';
+    return 'text-danger';
   });
 
   let batteryLevel = $derived(telemetry.battery?.level ?? null);
@@ -66,96 +66,109 @@
 
   let batteryTone = $derived.by(() => {
     if (batteryLevel === null) {
-      return 'text-zinc-400';
+      return 'text-ink-muted';
     }
     if (batteryCharging || batteryLevel >= 50) {
-      return 'text-emerald-300';
+      return 'text-live';
     }
-    if (batteryLevel >= 20) {
-      return 'text-amber-300';
+    if (batteryLevel <= 20) {
+      return 'text-warn';
     }
-    return 'text-rose-300';
+    return 'text-ink-primary';
   });
 
   let tempC = $derived(telemetry.battery?.temperature_c ?? null);
 
   let tempTone = $derived.by(() => {
     if (tempC === null) {
-      return 'text-zinc-400';
+      return 'text-ink-muted';
     }
-    if (tempC >= 42) {
-      return 'text-rose-300';
+    if (tempC >= 44) {
+      return 'text-danger';
     }
-    if (tempC >= 38) {
-      return 'text-amber-300';
+    if (tempC >= 40) {
+      return 'text-warn';
     }
-    return 'text-zinc-200';
+    return 'text-ink-primary';
   });
 </script>
 
 <section
-  class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg border border-white/[0.08] bg-surface-elevated px-3.5 py-2 text-xs"
+  class="flex min-h-[38px] flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-md border border-line-subtle bg-card px-3.5 py-1.5 text-[12px]"
   aria-label="Live device telemetry"
 >
-  <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-    <!-- FPS / Status -->
+  <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+    <!-- Status / FPS -->
     <div class="inline-flex items-center gap-1.5">
-      <span class="h-1.5 w-1.5 rounded-full {statusMetric.dot}" aria-hidden="true"></span>
-      <span class="text-zinc-500">Status</span>
-      <span class="font-mono font-medium tabular-nums {statusMetric.tone}">
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full {statusMetric.dot}" aria-hidden="true"></span>
+      <span class="text-ink-muted">Status</span>
+      <span class="font-mono text-[12px] font-medium tabular-nums {statusMetric.tone}">
         {statusMetric.label}
       </span>
     </div>
 
-    <span class="text-zinc-700" aria-hidden="true">&middot;</span>
+    <span class="text-ink-muted" aria-hidden="true">&middot;</span>
 
     <!-- Ping -->
     <div class="inline-flex items-center gap-1.5">
-      <span class="text-zinc-500">Ping</span>
-      <span class="font-mono font-medium tabular-nums {pingTone}">{pingLabel}</span>
+      <span class="text-ink-muted">Ping</span>
+      <span class="font-mono text-[12px] font-medium tabular-nums {pingTone}">{pingLabel}</span>
     </div>
 
-    <span class="text-zinc-700" aria-hidden="true">&middot;</span>
+    <span class="text-ink-muted" aria-hidden="true">&middot;</span>
 
     <!-- Battery -->
     <div class="inline-flex items-center gap-1.5">
-      <span class="text-zinc-500">Battery</span>
-      <span class="inline-flex items-center gap-1 font-mono font-medium tabular-nums {batteryTone}">
+      <span class="text-ink-muted">Battery</span>
+      <span
+        class="inline-flex items-center gap-1 font-mono text-[12px] font-medium tabular-nums {batteryTone}"
+      >
         {#if batteryLevel !== null}
           {batteryLevel}%
           {#if batteryCharging}
-            <span class="text-[11px]" title="Charging">⚡</span>
+            <svg
+              class="h-3 w-3 shrink-0"
+              viewBox="0 0 24 24"
+              fill="currentColor"
+              aria-hidden="true"
+            >
+              <path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z" />
+            </svg>
+            <span class="sr-only">Charging</span>
           {:else if batteryFull && telemetry.battery?.plugged}
-            <span class="text-[10px] font-sans font-normal text-emerald-400/80">Full</span>
+            <span class="font-sans text-[11px] font-medium text-live">Full</span>
           {/if}
         {:else}
-          —
+          --
         {/if}
       </span>
     </div>
 
-    <span class="text-zinc-700" aria-hidden="true">&middot;</span>
+    <span class="text-ink-muted" aria-hidden="true">&middot;</span>
 
     <!-- Temperature -->
     <div class="inline-flex items-center gap-1.5">
-      <span class="text-zinc-500">Temp</span>
-      <span class="font-mono font-medium tabular-nums {tempTone}">
-        {tempC !== null ? `${tempC.toFixed(1)}°C` : '—'}
+      <span class="text-ink-muted">Temp</span>
+      <span class="font-mono text-[12px] font-medium tabular-nums {tempTone}">
+        {tempC !== null ? `${tempC.toFixed(1)}°C` : '--'}
       </span>
     </div>
   </div>
 
-  <div class="flex items-center gap-2 text-[11px] text-zinc-500">
+  <div class="flex min-w-0 items-center gap-2">
     {#if telemetry.error && telemetry.active}
-      <span class="max-w-[200px] truncate text-amber-300/90" title={telemetry.error}>
+      <span class="max-w-[210px] truncate text-[11.5px] font-medium text-warn" title={telemetry.error}>
         Telemetry retrying...
       </span>
     {:else if telemetry.target}
-      <span class="max-w-[200px] truncate font-mono text-zinc-400 tabular-nums">
+      <span
+        class="max-w-[210px] truncate font-mono text-[12px] font-medium text-ink-muted tabular-nums"
+        title={telemetry.target}
+      >
         {telemetry.target}
       </span>
     {:else}
-      <span>Select a device for telemetry</span>
+      <span class="text-[11.5px] text-ink-muted">No device selected</span>
     {/if}
   </div>
 </section>

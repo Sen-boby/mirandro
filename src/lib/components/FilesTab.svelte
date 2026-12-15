@@ -102,7 +102,10 @@
         name: basename(path),
         action,
         status: 'queued',
-        message: action === 'install_apk' ? 'Queued for APK install...' : `Queued for push to ${targetDir}`,
+        message:
+          action === 'install_apk'
+            ? 'Queued for APK install...'
+            : `Queued for push to ${targetDir}`,
       };
     });
 
@@ -192,218 +195,218 @@
   id="panel-files"
   role="tabpanel"
   aria-labelledby="tab-files"
-  class="flex flex-col gap-4"
+  class="flex flex-col gap-3"
 >
   <!-- Drag-and-Drop APK Install & File Push Card -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="files-drop-heading"
-  >
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-2.5">
+  <section class="ui-card flex flex-col gap-3.5 p-4" aria-labelledby="files-drop-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <h2 id="files-drop-heading" class="text-sm font-medium text-zinc-100">
+        <h2 id="files-drop-heading" class="text-[14px] font-semibold text-ink-primary">
           APK Sideload &amp; File Push
         </h2>
         {#if transferBusy}
           <span
-            class="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300"
+            class="inline-flex items-center gap-1.5 rounded-xs border border-live-border bg-live-bg px-2 py-0.5 text-[11px] font-medium text-live"
             role="status"
           >
+            <span class="h-1.5 w-1.5 rounded-full bg-live" aria-hidden="true"></span>
             Transferring...
           </span>
         {/if}
       </div>
 
       {#if readySerial}
-        <span class="font-mono text-[11px] text-zinc-400">
+        <span class="font-mono text-[12px] font-medium text-ink-muted tabular-nums">
           {selectedDevice?.model ?? readySerial}
         </span>
       {/if}
     </div>
 
-    <div class="flex flex-col gap-3.5 p-4">
-      <!-- Native Drag-and-Drop Zone -->
-      <div
-        class="flex flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-5 py-7 text-center transition-colors motion-reduce:transition-none {isDragOver
-          ? 'border-emerald-400 bg-emerald-500/15 text-emerald-100'
-          : canTransfer
-            ? 'border-white/[0.14] bg-surface-card/50 text-zinc-300'
-            : 'border-white/[0.08] bg-surface-card/30 text-zinc-500'}"
-        aria-label="Drag and drop files here to install APKs or push files to Android"
+    <!-- Native Drag-and-Drop Zone -->
+    <div
+      class="flex flex-col items-center justify-center gap-2 rounded-md border-[1.5px] border-dashed px-5 py-7 text-center transition-colors duration-[150ms] {isDragOver
+        ? 'border-line-selected bg-selected text-ink-primary'
+        : canTransfer
+          ? 'border-line-strong bg-window text-ink-primary'
+          : 'border-line-subtle bg-window text-ink-secondary'}"
+      aria-label="Drag and drop files here to install APKs or push files to Android"
+    >
+      <svg
+        class="h-6 w-6 {isDragOver ? 'text-accent-text' : 'text-ink-secondary'}"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.75"
+        aria-hidden="true"
       >
-        <svg
-          class="h-7 w-7 {isDragOver ? 'text-emerald-300' : 'text-zinc-400'}"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"
-          />
-        </svg>
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"
+        />
+      </svg>
 
-        {#if isDragOver}
-          <p class="text-xs font-semibold text-emerald-200">
-            Release to route files to {selectedDevice?.model ?? readySerial ?? 'device'}
-          </p>
-        {:else if canTransfer}
-          <p class="text-xs font-medium text-zinc-200">
-            Drag and drop files anywhere onto this window
-          </p>
-          <p class="text-[11px] text-zinc-400">
-            <code class="rounded bg-surface-base px-1.5 py-0.5 font-mono text-emerald-300">.apk</code>
-            files install automatically via <code class="font-mono text-zinc-300">adb install -r</code>;
-            other files push to <code class="font-mono text-zinc-300">{destDir.trim() || DEFAULT_DEST_DIR}</code>.
-          </p>
-        {:else}
-          <p class="text-xs font-medium text-zinc-400">
-            Select a ready ADB device to enable drag-and-drop transfers
-          </p>
-          <p class="text-[11px] text-zinc-500">
-            Supports automatic APK installation and file push over USB or Wi-Fi ADB.
-          </p>
-        {/if}
+      {#if isDragOver}
+        <p class="text-[13px] font-medium text-ink-primary">
+          Release to route files to {selectedDevice?.model ?? readySerial ?? 'device'}
+        </p>
+      {:else if canTransfer}
+        <p class="text-[13px] font-medium text-ink-primary">
+          Drag and drop files anywhere onto this window
+        </p>
+        <p class="text-[11.5px] text-ink-secondary">
+          <code
+            class="rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] font-medium text-live"
+          >
+            .apk
+          </code>
+          files install automatically via
+          <code class="font-mono text-ink-primary">adb install -r</code>; other files push to
+          <code class="font-mono text-ink-primary">{destDir.trim() || DEFAULT_DEST_DIR}</code>.
+        </p>
+      {:else}
+        <p class="text-[13px] font-medium text-ink-secondary">
+          Select a ready ADB device to enable drag-and-drop transfers
+        </p>
+        <p class="text-[11.5px] text-ink-secondary">
+          Supports automatic APK installation and file push over USB or Wi-Fi ADB.
+        </p>
+      {/if}
+    </div>
+
+    <!-- Remote Destination Directory Input -->
+    <div class="flex flex-wrap items-end gap-2">
+      <div class="flex min-w-[220px] flex-1 flex-col gap-1">
+        <label for="push-dest-input" class="text-[11.5px] font-medium text-ink-secondary">
+          Push destination
+        </label>
+        <input
+          id="push-dest-input"
+          type="text"
+          value={destDir}
+          oninput={(e) => {
+            destDir = (e.currentTarget as HTMLInputElement).value;
+          }}
+          disabled={transferBusy}
+          placeholder={DEFAULT_DEST_DIR}
+          autocomplete="off"
+          spellcheck="false"
+          class="ui-input h-[32px] w-full px-2.5 font-mono"
+        />
       </div>
 
-      <!-- Remote Destination Directory Input -->
-      <div class="flex flex-wrap items-center gap-2">
-        <label class="flex min-w-[220px] flex-1 items-center gap-2">
-          <span class="shrink-0 text-[11px] font-medium text-zinc-400">Push destination</span>
-          <input
-            type="text"
-            value={destDir}
-            oninput={(e) => {
-              destDir = (e.currentTarget as HTMLInputElement).value;
-            }}
-            disabled={transferBusy}
-            placeholder={DEFAULT_DEST_DIR}
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Android destination folder for pushed files"
-            class="w-full rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
-          />
-        </label>
+      {#if destDir.trim() !== DEFAULT_DEST_DIR}
+        <button
+          type="button"
+          onclick={() => {
+            destDir = DEFAULT_DEST_DIR;
+          }}
+          disabled={transferBusy}
+          class="ui-btn-secondary h-[32px]"
+        >
+          Reset
+        </button>
+      {/if}
+    </div>
 
-        {#if destDir.trim() !== DEFAULT_DEST_DIR}
+    {#if dropError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        {dropError}
+      </div>
+    {/if}
+
+    <!-- Transfer Activity Log -->
+    {#if transfers.length > 0}
+      <div class="flex flex-col gap-2 border-t border-line-subtle pt-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[12px] font-semibold text-ink-secondary">Recent Transfers</span>
           <button
             type="button"
             onclick={() => {
-              destDir = DEFAULT_DEST_DIR;
+              transfers = [];
             }}
             disabled={transferBusy}
-            class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-surface-hover disabled:opacity-50"
+            class="text-[11.5px] font-medium text-ink-secondary transition-colors duration-[150ms] hover:text-ink-primary disabled:opacity-45"
           >
-            Reset
+            Clear log
           </button>
-        {/if}
-      </div>
+        </div>
 
-      {#if dropError}
         <div
-          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
+          class="flex max-h-[190px] flex-col gap-1.5 overflow-y-auto pr-1"
+          role="log"
+          aria-live="polite"
+          aria-label="File transfer results"
         >
-          {dropError}
-        </div>
-      {/if}
-
-      <!-- Transfer Activity Log -->
-      {#if transfers.length > 0}
-        <div class="space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="text-[11px] font-medium uppercase tracking-wide text-zinc-400">
-              Recent Transfers
-            </span>
-            <button
-              type="button"
-              onclick={() => {
-                transfers = [];
-              }}
-              disabled={transferBusy}
-              class="text-[11px] text-zinc-400 transition-colors hover:text-zinc-200 disabled:opacity-50"
+          {#each transfers as entry (entry.id)}
+            <div
+              class="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-[12px] {entry.status ===
+              'success'
+                ? 'border-live-border bg-live-bg'
+                : entry.status === 'error'
+                  ? 'border-danger-border bg-danger-bg'
+                  : 'border-line-subtle bg-window'}"
             >
-              Clear log
-            </button>
-          </div>
-
-          <div
-            class="flex max-h-[190px] flex-col gap-1.5 overflow-y-auto pr-1"
-            role="log"
-            aria-live="polite"
-            aria-label="File transfer results"
-          >
-            {#each transfers as entry (entry.id)}
-              <div
-                class="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-xs {entry.status ===
-                'success'
-                  ? 'border-emerald-500/25 bg-emerald-500/[0.07]'
-                  : entry.status === 'error'
-                    ? 'border-rose-500/25 bg-rose-500/[0.08]'
-                    : 'border-white/[0.08] bg-surface-card'}"
-              >
-                <div class="min-w-0 flex-1">
-                  <div class="flex items-center gap-2">
-                    <span
-                      class="rounded border px-1.5 py-0.5 font-mono text-[10px] uppercase {entry.action ===
-                      'install_apk'
-                        ? 'border-emerald-500/30 bg-emerald-500/15 text-emerald-200'
-                        : 'border-white/[0.1] bg-surface-base text-zinc-300'}"
-                    >
-                      {entry.action === 'install_apk' ? 'APK' : 'PUSH'}
-                    </span>
-                    <span class="truncate font-mono text-xs text-zinc-100">{entry.name}</span>
-                  </div>
-                  <p
-                    class="mt-0.5 break-words text-[11px] {entry.status === 'error'
-                      ? 'text-rose-200'
-                      : entry.status === 'success'
-                        ? 'text-emerald-200/90'
-                        : 'text-zinc-400'}"
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span
+                    class="rounded-xs border px-1.5 py-0.5 font-mono text-[10.5px] font-medium {entry.action ===
+                    'install_apk'
+                      ? 'border-live-border bg-card text-live'
+                      : 'border-line-subtle bg-card text-ink-secondary'}"
                   >
-                    {entry.message}
-                  </p>
+                    {entry.action === 'install_apk' ? 'APK' : 'PUSH'}
+                  </span>
+                  <span class="truncate font-mono text-[12px] font-medium text-ink-primary">
+                    {entry.name}
+                  </span>
                 </div>
-
-                <span
-                  class="shrink-0 text-[11px] font-medium {entry.status === 'success'
-                    ? 'text-emerald-300'
-                    : entry.status === 'error'
-                      ? 'text-rose-300'
-                      : 'text-amber-300'}"
+                <p
+                  class="mt-0.5 break-words text-[11.5px] {entry.status === 'error'
+                    ? 'text-danger'
+                    : entry.status === 'success'
+                      ? 'text-live'
+                      : 'text-ink-secondary'}"
                 >
-                  {#if entry.status === 'running'}
-                    Working...
-                  {:else if entry.status === 'queued'}
-                    Queued
-                  {:else if entry.status === 'success'}
-                    Done
-                  {:else}
-                    Failed
-                  {/if}
-                </span>
+                  {entry.message}
+                </p>
               </div>
-            {/each}
-          </div>
+
+              <span
+                class="shrink-0 text-[11.5px] font-semibold {entry.status === 'success'
+                  ? 'text-live'
+                  : entry.status === 'error'
+                    ? 'text-danger'
+                    : 'text-warn'}"
+              >
+                {#if entry.status === 'running'}
+                  Working...
+                {:else if entry.status === 'queued'}
+                  Queued
+                {:else if entry.status === 'success'}
+                  Done
+                {:else}
+                  Failed
+                {/if}
+              </span>
+            </div>
+          {/each}
         </div>
-      {/if}
-    </div>
+      </div>
+    {/if}
   </section>
 
   <!-- One-Click Screenshot Card -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="screenshot-heading"
-  >
-    <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="screenshot-heading">
+    <div class="flex flex-wrap items-center justify-between gap-3">
       <div class="min-w-0 flex-1">
-        <h2 id="screenshot-heading" class="text-sm font-medium text-zinc-100">
+        <h2 id="screenshot-heading" class="text-[14px] font-semibold text-ink-primary">
           One-Click Screenshot
         </h2>
-        <p class="mt-0.5 text-xs text-zinc-400">
+        <p class="mt-0.5 text-[12.5px] text-ink-secondary">
           Capture a full-resolution PNG directly to your Pictures/Mirandro folder.
         </p>
       </div>
@@ -412,7 +415,7 @@
         type="button"
         onclick={onTakeScreenshot}
         disabled={!canTransfer || screenshotBusy}
-        class="inline-flex items-center gap-2 rounded-md border border-emerald-500/35 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        class="ui-btn-primary h-[32px] px-3 text-[12px]"
       >
         <svg
           class="h-3.5 w-3.5"
@@ -434,12 +437,14 @@
     </div>
 
     <div
-      class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-surface-card/40 px-4 py-2.5"
+      class="flex flex-wrap items-center justify-between gap-2.5 border-t border-line-subtle pt-3"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2 text-xs">
-        <span class="shrink-0 text-[11px] font-medium text-zinc-400">Screenshots folder</span>
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
+        <span class="shrink-0 text-[11.5px] font-medium text-ink-secondary">
+          Screenshots folder
+        </span>
         <code
-          class="truncate rounded bg-surface-base px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+          class="truncate rounded-xs border border-line-subtle bg-tray px-2 py-0.5 font-mono text-[11.5px] text-ink-primary"
           title={defaultScreenshotsDir ?? undefined}
         >
           {defaultScreenshotsDir ?? 'Pictures/Mirandro'}
@@ -454,7 +459,7 @@
           }
         }}
         disabled={!defaultScreenshotsDir || openingFolder}
-        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        class="ui-btn-secondary shrink-0"
       >
         <svg
           class="h-3.5 w-3.5"
@@ -477,16 +482,16 @@
     {#if screenshotNotice}
       {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
       <div
-        class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] px-4 py-2.5 text-xs {screenshotNotice.tone ===
+        class="flex flex-wrap items-center justify-between gap-2.5 rounded-md border px-3 py-2 text-[12px] {screenshotNotice.tone ===
         'success'
-          ? 'bg-emerald-500/10 text-emerald-200'
-          : 'bg-rose-500/10 text-rose-200'}"
+          ? 'border-live-border bg-live-bg text-live'
+          : 'border-danger-border bg-danger-bg text-danger'}"
         role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
       >
         <div class="min-w-0 flex-1">
-          <p>{screenshotNotice.text}</p>
+          <p class="font-medium">{screenshotNotice.text}</p>
           {#if revealTarget && screenshotNotice.tone === 'success'}
-            <p class="mt-0.5 truncate font-mono text-[11px] opacity-85" title={revealTarget}>
+            <p class="mt-0.5 truncate font-mono text-[11px]" title={revealTarget}>
               {revealTarget}
             </p>
           {/if}
@@ -497,7 +502,7 @@
             type="button"
             onclick={() => onOpenFolder(revealTarget)}
             disabled={openingFolder}
-            class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-400/35 bg-surface-base/60 px-2.5 py-1 text-[11px] font-medium text-emerald-100 transition-colors hover:bg-surface-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+            class="ui-btn-secondary h-[28px] shrink-0 px-2.5 text-[11.5px]"
           >
             <svg
               class="h-3.5 w-3.5"
@@ -521,7 +526,7 @@
 
     {#if screenshotOpenError}
       <div
-        class="border-t border-white/[0.08] bg-rose-500/10 px-4 py-2 text-xs text-rose-200"
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
         role="alert"
       >
         {screenshotOpenError}

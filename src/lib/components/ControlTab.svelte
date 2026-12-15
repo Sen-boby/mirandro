@@ -133,28 +133,32 @@
   );
   let isCameraMode = $derived(mirrorMode !== 'display');
 
-  function deviceStateBadge(state: string): { label: string; classes: string } {
+  function deviceStateBadge(state: string): { label: string; classes: string; dot: string } {
     switch (state) {
       case 'device':
         return {
           label: 'Ready',
-          classes: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
+          classes: 'border-live-border bg-card text-live',
+          dot: 'bg-live',
         };
       case 'unauthorized':
       case 'authorizing':
         return {
           label: 'Authorize on phone',
-          classes: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
+          classes: 'border-warn-border bg-warn-bg text-warn',
+          dot: 'bg-warn',
         };
       case 'offline':
         return {
           label: 'Offline',
-          classes: 'border-rose-500/25 bg-rose-500/10 text-rose-300',
+          classes: 'border-danger-border bg-danger-bg text-danger',
+          dot: 'bg-danger',
         };
       default:
         return {
           label: state,
-          classes: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
+          classes: 'border-warn-border bg-warn-bg text-warn',
+          dot: 'bg-warn',
         };
     }
   }
@@ -170,29 +174,22 @@
   id="panel-control"
   role="tabpanel"
   aria-labelledby="tab-control"
-  class="flex flex-col gap-4"
+  class="flex flex-col gap-3"
 >
-  <!-- Devices Card -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="devices-heading"
-  >
-    <div class="flex items-center justify-between gap-4 border-b border-white/[0.08] px-4 py-2.5">
+  <!-- Devices Section Card -->
+  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="devices-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
       <div class="flex items-center gap-2">
-        <h2 id="devices-heading" class="text-sm font-medium text-zinc-100">Devices</h2>
+        <h2 id="devices-heading" class="text-[14px] font-semibold text-ink-primary">Devices</h2>
         <span
-          class="rounded-md border border-white/[0.08] bg-surface-card px-2 py-0.5 text-[11px] font-medium text-zinc-400 tabular-nums"
+          class="inline-flex items-center rounded-xs border border-line-subtle bg-tray px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary tabular-nums"
         >
           {devices.length}
         </span>
       </div>
 
       <div class="flex items-center gap-2">
-        <button
-          type="button"
-          onclick={onOpenAdvanced}
-          class="rounded-md border border-white/[0.08] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60"
-        >
+        <button type="button" onclick={onOpenAdvanced} class="ui-btn-secondary">
           Wi-Fi Setup
         </button>
 
@@ -201,10 +198,10 @@
           onclick={onRefreshDevices}
           disabled={devicesLoading || !adbFound}
           aria-label="Refresh ADB devices"
-          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          class="ui-btn-secondary"
         >
           <svg
-            class="h-3.5 w-3.5 {devicesLoading ? 'animate-spin motion-reduce:animate-none' : ''}"
+            class="h-3.5 w-3.5"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -222,91 +219,89 @@
       </div>
     </div>
 
-    <div class="p-3.5">
-      {#if devicesError}
-        <div
-          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          {devicesError}
-        </div>
-      {:else if devices.length === 0}
-        <div
-          class="rounded-md border border-dashed border-white/[0.1] bg-surface-card/40 px-4 py-3.5 text-center text-xs text-zinc-400"
-        >
-          {#if devicesLoading}
-            Scanning ADB devices...
-          {:else}
-            No ADB devices found. Plug in an Android phone over USB or configure Wi-Fi in the
-            Advanced tab.
-          {/if}
-        </div>
-      {:else}
-        <div class="flex flex-col gap-2" role="radiogroup" aria-label="Detected ADB devices">
-          {#each devices as device (device.serial)}
-            {@const isSelected = selectedSerial === device.serial}
-            {@const badge = deviceStateBadge(device.state)}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={isSelected}
-              disabled={isSessionActive}
-              onclick={() => onSelectSerial(isSelected ? null : device.serial)}
-              class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {isSelected
-                ? 'border-emerald-500/45 bg-emerald-500/[0.08]'
-                : 'border-white/[0.08] bg-surface-card hover:bg-surface-hover'}"
-            >
-              <div class="flex min-w-0 items-center gap-3">
-                <span
-                  class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border {isSelected
-                    ? 'border-emerald-400 bg-emerald-400/20'
-                    : 'border-zinc-600'}"
-                  aria-hidden="true"
-                >
-                  {#if isSelected}
-                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                  {/if}
-                </span>
-
-                <div class="min-w-0">
-                  <div class="flex items-center gap-2">
-                    <span class="truncate text-sm font-medium text-zinc-100">
-                      {device.model ?? device.serial}
-                    </span>
-                    <span
-                      class="rounded border border-white/[0.1] bg-surface-base px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-zinc-300"
-                    >
-                      {device.transport === 'usb' ? 'USB' : 'Wi-Fi'}
-                    </span>
-                  </div>
-                  <p class="truncate font-mono text-xs text-zinc-400 tabular-nums">
-                    {device.serial}
-                  </p>
-                </div>
-              </div>
-
+    {#if devicesError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        {devicesError}
+      </div>
+    {:else if devices.length === 0}
+      <div
+        class="rounded-md border border-dashed border-line-strong bg-window px-4 py-4 text-center text-[12.5px] text-ink-secondary"
+      >
+        {#if devicesLoading}
+          Scanning connected ADB devices...
+        {:else}
+          No ADB devices detected. Connect an Android phone over USB or set up Wi-Fi in the
+          Advanced tab.
+        {/if}
+      </div>
+    {:else}
+      <div class="flex flex-col gap-2" role="radiogroup" aria-label="Detected ADB devices">
+        {#each devices as device (device.serial)}
+          {@const isSelected = selectedSerial === device.serial}
+          {@const isReadySelected = isSelected && device.state === 'device'}
+          {@const badge = deviceStateBadge(device.state)}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={isSelected}
+            disabled={isSessionActive}
+            onclick={() => onSelectSerial(isSelected ? null : device.serial)}
+            class="flex w-full items-center justify-between gap-3 rounded-md border px-3 py-2.5 text-left transition-colors duration-[150ms] disabled:opacity-55 {isReadySelected
+              ? 'border-live-border bg-live-bg'
+              : isSelected
+                ? 'border-line-selected bg-selected'
+                : 'border-line-subtle bg-window hover:border-line-strong hover:bg-card-hover'}"
+          >
+            <div class="flex min-w-0 items-center gap-2.5">
               <span
-                class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium {badge.classes}"
-              >
-                {badge.label}
-              </span>
-            </button>
-          {/each}
-        </div>
-      {/if}
-    </div>
+                class="h-2 w-2 shrink-0 rounded-full {isReadySelected
+                  ? 'bg-live'
+                  : isSelected
+                    ? 'bg-accent'
+                    : badge.dot}"
+                aria-hidden="true"
+              ></span>
+
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-2">
+                  <span class="truncate text-[13px] font-medium text-ink-primary">
+                    {device.model ?? device.serial}
+                  </span>
+                  <span
+                    class="rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+                  >
+                    {device.transport === 'usb' ? 'USB' : 'WI-FI'}
+                  </span>
+                </div>
+                <p class="mt-0.5 truncate font-mono text-[12px] font-medium text-ink-secondary tabular-nums">
+                  {device.serial}
+                </p>
+              </div>
+            </div>
+
+            <span
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[11px] font-medium {badge.classes}"
+            >
+              <span class="h-1.5 w-1.5 shrink-0 rounded-full {badge.dot}" aria-hidden="true"></span>
+              <span>{badge.label}</span>
+            </span>
+          </button>
+        {/each}
+      </div>
+    {/if}
   </section>
 
-  <!-- Mirror Settings & Recording Card -->
-  <section
-    class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="mirror-heading"
-  >
-    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-2.5">
-      <h2 id="mirror-heading" class="text-sm font-medium text-zinc-100">Mirror &amp; Recording</h2>
+  <!-- Mirror & Recording Section Card -->
+  <section class="ui-card flex flex-col gap-4 p-4" aria-labelledby="mirror-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <h2 id="mirror-heading" class="text-[14px] font-semibold text-ink-primary">
+        Mirror &amp; Recording
+      </h2>
 
       <div class="flex items-center gap-2">
-        <!-- Quick Screenshot Button -->
         <button
           type="button"
           onclick={onTakeScreenshot}
@@ -314,7 +309,7 @@
           title={canTakeScreenshot
             ? 'Capture full-resolution PNG screenshot'
             : 'Select an authorized ADB device first'}
-          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          class="ui-btn-secondary"
         >
           <svg
             class="h-3.5 w-3.5"
@@ -334,7 +329,6 @@
           <span>{screenshotBusy ? 'Saving...' : 'Screenshot'}</span>
         </button>
 
-        <!-- Prominent Record Toggle -->
         <button
           type="button"
           role="switch"
@@ -344,17 +338,15 @@
           title={effectiveRecordDir
             ? `Save timestamped .mkv recording to ${effectiveRecordDir}`
             : 'Record mirror session to timestamped .mkv file'}
-          class="inline-flex items-center gap-2 rounded-md border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-60 {recordEnabled ||
+          class="inline-flex h-[30px] items-center gap-1.5 rounded-sm border px-2.5 text-[12px] font-medium transition-colors duration-[150ms] disabled:opacity-50 {recordEnabled ||
           session.is_recording
-            ? 'border-rose-500/45 bg-rose-500/20 text-rose-100 hover:bg-rose-500/25'
-            : 'border-white/[0.1] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
+            ? 'border-danger-border bg-danger-bg text-danger'
+            : 'border-line-strong bg-card text-ink-primary hover:border-line-selected hover:bg-card-hover'}"
         >
           <span
-            class="h-2 w-2 rounded-full {session.is_recording
-              ? 'bg-rose-400 animate-pulse motion-reduce:animate-none'
-              : recordEnabled
-                ? 'bg-rose-400'
-                : 'bg-zinc-500'}"
+            class="h-2 w-2 shrink-0 rounded-full {session.is_recording || recordEnabled
+              ? 'bg-danger'
+              : 'bg-ink-muted'}"
             aria-hidden="true"
           ></span>
           <span>
@@ -368,391 +360,368 @@
       </div>
     </div>
 
-    <div class="flex flex-col gap-4 p-4">
-      <!-- Video Source (Display / Camera Mirroring) -->
-      <div class="space-y-2">
-        <div class="flex items-center justify-between gap-2">
-          <span class="block text-xs font-medium text-zinc-300">Video Source</span>
-          {#if isCameraMode}
-            <span class="text-[11px] text-zinc-500">
-              Uses <code class="font-mono text-zinc-400">--video-source=camera</code>
-            </span>
-          {/if}
-        </div>
-        <div
-          class="grid grid-cols-3 gap-2"
-          role="radiogroup"
-          aria-label="Mirror video source"
-        >
-          {#each MIRROR_MODES as option (option.id)}
-            {@const active = mirrorMode === option.id}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={isSessionActive}
-              onclick={() => onSelectMirrorMode(option.id)}
-              class="flex flex-col items-start rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {active
-                ? 'border-emerald-500/45 bg-emerald-500/[0.1] text-zinc-50'
-                : 'border-white/[0.08] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
-            >
-              <span class="text-xs font-medium">{option.label}</span>
-              <span class="mt-0.5 text-[11px] text-zinc-400">{option.detail}</span>
-            </button>
-          {/each}
-        </div>
-      </div>
-
-      <!-- Quality Presets -->
-      <div class="space-y-2">
-        <span class="block text-xs font-medium text-zinc-300">Quality Preset</span>
-        <div
-          class="grid grid-cols-2 gap-2 sm:grid-cols-4"
-          role="radiogroup"
-          aria-label="Quality preset"
-        >
-          {#each QUALITY_PRESETS as option (option.id)}
-            {@const active = quality === option.id}
-            <button
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={isSessionActive}
-              onclick={() => onSelectQuality(option.id)}
-              class="flex flex-col items-start rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {active
-                ? 'border-emerald-500/45 bg-emerald-500/[0.1] text-zinc-50'
-                : 'border-white/[0.08] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
-            >
-              <span class="text-xs font-medium">{option.label}</span>
-              <span class="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums">
-                {option.detail}
-              </span>
-            </button>
-          {/each}
-        </div>
-
-        {#if quality === 'custom'}
-          <div class="rounded-md border border-white/[0.08] bg-surface-card/60 p-3">
-            <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <label class="flex flex-col gap-1">
-                <span class="text-[11px] font-medium text-zinc-300">
-                  Max Resolution <span class="text-zinc-500">(px, 0 = native)</span>
-                </span>
-                <input
-                  type="text"
-                  inputmode="numeric"
-                  value={customMaxSize}
-                  disabled={isSessionActive}
-                  oninput={(e) =>
-                    onChangeCustomMaxSize((e.currentTarget as HTMLInputElement).value)}
-                  placeholder="1280"
-                  aria-label="Custom max resolution"
-                  class="rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 tabular-nums placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
-                />
-              </label>
-
-              <label class="flex flex-col gap-1">
-                <span class="text-[11px] font-medium text-zinc-300">
-                  Video Bitrate <span class="text-zinc-500">(e.g. 4M, 8000K)</span>
-                </span>
-                <input
-                  type="text"
-                  value={customBitRate}
-                  disabled={isSessionActive}
-                  oninput={(e) =>
-                    onChangeCustomBitRate((e.currentTarget as HTMLInputElement).value)}
-                  placeholder="4M"
-                  autocomplete="off"
-                  spellcheck="false"
-                  aria-label="Custom video bitrate"
-                  class="rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 tabular-nums placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
-                />
-              </label>
-
-              <label class="flex flex-col gap-1">
-                <span class="text-[11px] font-medium text-zinc-300">
-                  Max FPS <span class="text-zinc-500">(1–240)</span>
-                </span>
-                <input
-                  type="text"
-                  inputmode="numeric"
-                  value={customMaxFps}
-                  disabled={isSessionActive}
-                  oninput={(e) =>
-                    onChangeCustomMaxFps((e.currentTarget as HTMLInputElement).value)}
-                  placeholder="60"
-                  aria-label="Custom max FPS"
-                  class="rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 tabular-nums placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40 disabled:cursor-not-allowed disabled:opacity-60"
-                />
-              </label>
-            </div>
-
-            {#if customValidationError}
-              <p class="mt-2 text-[11px] text-amber-300" role="alert">
-                {customValidationError}
-              </p>
-            {/if}
-          </div>
+    <!-- Video Source (3 equal columns) -->
+    <div class="flex flex-col gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span id="video-source-label" class="text-[12.5px] font-medium text-ink-secondary">
+          Video Source
+        </span>
+        {#if isCameraMode}
+          <span class="text-[11.5px] text-ink-muted">
+            Uses <code class="font-mono text-ink-secondary">--video-source=camera</code>
+          </span>
         {/if}
       </div>
 
-      <!-- Core Toggles -->
-      <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={!isCameraMode && turnScreenOff}
-          disabled={isSessionActive || isCameraMode}
-          onclick={onToggleTurnScreenOff}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <div>
-            <span class="block text-xs font-medium text-zinc-100">Turn screen off</span>
-            <span class="block text-[11px] text-zinc-500">
-              {isCameraMode ? 'Display mode only' : 'Dim device display'}
-            </span>
-          </div>
-          <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
-            turnScreenOff
-              ? 'border-emerald-400/50 bg-emerald-500/30'
-              : 'border-white/[0.12] bg-surface-base'}"
-            aria-hidden="true"
+      <div
+        class="grid grid-cols-3 gap-2"
+        role="radiogroup"
+        aria-labelledby="video-source-label"
+      >
+        {#each MIRROR_MODES as option (option.id)}
+          {@const active = mirrorMode === option.id}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={active}
+            disabled={isSessionActive}
+            onclick={() => onSelectMirrorMode(option.id)}
+            class="ui-option-card"
           >
-            <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
-              turnScreenOff
-                ? 'translate-x-4 bg-emerald-300'
-                : 'translate-x-0.5 bg-zinc-400'}"
-            ></span>
-          </span>
-        </button>
+            <span class="text-[13px] font-medium text-ink-primary">{option.label}</span>
+            <span class="mt-0.5 text-[11.5px] text-ink-secondary">{option.detail}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={!isCameraMode && stayAwake}
-          disabled={isSessionActive || isCameraMode}
-          onclick={onToggleStayAwake}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <div>
-            <span class="block text-xs font-medium text-zinc-100">Stay awake</span>
-            <span class="block text-[11px] text-zinc-500">
-              {isCameraMode ? 'Display mode only' : 'Keep awake plugged in'}
-            </span>
-          </div>
-          <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
-            stayAwake
-              ? 'border-emerald-400/50 bg-emerald-500/30'
-              : 'border-white/[0.12] bg-surface-base'}"
-            aria-hidden="true"
-          >
-            <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
-              stayAwake
-                ? 'translate-x-4 bg-emerald-300'
-                : 'translate-x-0.5 bg-zinc-400'}"
-            ></span>
-          </span>
-        </button>
+    <!-- Quality Preset (4 equal columns) -->
+    <div class="flex flex-col gap-2">
+      <span id="quality-preset-label" class="text-[12.5px] font-medium text-ink-secondary">
+        Quality Preset
+      </span>
 
-        <button
-          type="button"
-          role="switch"
-          aria-checked={!isCameraMode && audioEnabled}
-          disabled={isSessionActive || isCameraMode}
-          onclick={onToggleAudio}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <div>
-            <span class="block text-xs font-medium text-zinc-100">Audio</span>
-            <span class="block text-[11px] text-zinc-500">
-              {isCameraMode ? 'Display mode only' : 'Forward phone audio'}
-            </span>
-          </div>
-          <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
-            audioEnabled
-              ? 'border-emerald-400/50 bg-emerald-500/30'
-              : 'border-white/[0.12] bg-surface-base'}"
-            aria-hidden="true"
+      <div
+        class="grid grid-cols-2 gap-2 sm:grid-cols-4"
+        role="radiogroup"
+        aria-labelledby="quality-preset-label"
+      >
+        {#each QUALITY_PRESETS as option (option.id)}
+          {@const active = quality === option.id}
+          <button
+            type="button"
+            role="radio"
+            aria-checked={active}
+            disabled={isSessionActive}
+            onclick={() => onSelectQuality(option.id)}
+            class="ui-option-card"
           >
-            <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
-              audioEnabled
-                ? 'translate-x-4 bg-emerald-300'
-                : 'translate-x-0.5 bg-zinc-400'}"
-            ></span>
-          </span>
-        </button>
+            <span class="text-[13px] font-medium text-ink-primary">{option.label}</span>
+            <span class="mt-0.5 font-mono text-[11.5px] text-ink-secondary tabular-nums">
+              {option.detail}
+            </span>
+          </button>
+        {/each}
       </div>
 
-      {#if isCameraMode}
-        <button
-          type="button"
-          role="switch"
-          aria-checked={cameraAudio}
-          disabled={isSessionActive}
-          onclick={onToggleCameraAudio}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <div>
-            <span class="block text-xs font-medium text-zinc-100">Camera Mic Audio</span>
-            <span class="block text-[11px] text-zinc-500">
-              Muted by default to prevent speaker feedback. Use headphones if enabled.
-            </span>
+      {#if quality === 'custom'}
+        <div class="mt-1 border-t border-line-subtle pt-3">
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div class="flex flex-col gap-1">
+              <label for="custom-max-size" class="text-[11.5px] font-medium text-ink-secondary">
+                Max Resolution <span class="text-ink-muted">(0 = native)</span>
+              </label>
+              <input
+                id="custom-max-size"
+                type="text"
+                inputmode="numeric"
+                value={customMaxSize}
+                disabled={isSessionActive}
+                oninput={(e) =>
+                  onChangeCustomMaxSize((e.currentTarget as HTMLInputElement).value)}
+                placeholder="1280"
+                class="ui-input h-[32px] px-2.5 font-mono tabular-nums"
+              />
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <label for="custom-bit-rate" class="text-[11.5px] font-medium text-ink-secondary">
+                Video Bitrate <span class="text-ink-muted">(e.g. 4M)</span>
+              </label>
+              <input
+                id="custom-bit-rate"
+                type="text"
+                value={customBitRate}
+                disabled={isSessionActive}
+                oninput={(e) =>
+                  onChangeCustomBitRate((e.currentTarget as HTMLInputElement).value)}
+                placeholder="4M"
+                autocomplete="off"
+                spellcheck="false"
+                class="ui-input h-[32px] px-2.5 font-mono tabular-nums"
+              />
+            </div>
+
+            <div class="flex flex-col gap-1">
+              <label for="custom-max-fps" class="text-[11.5px] font-medium text-ink-secondary">
+                Max FPS <span class="text-ink-muted">(1 to 240)</span>
+              </label>
+              <input
+                id="custom-max-fps"
+                type="text"
+                inputmode="numeric"
+                value={customMaxFps}
+                disabled={isSessionActive}
+                oninput={(e) =>
+                  onChangeCustomMaxFps((e.currentTarget as HTMLInputElement).value)}
+                placeholder="60"
+                class="ui-input h-[32px] px-2.5 font-mono tabular-nums"
+              />
+            </div>
           </div>
-          <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {cameraAudio
-              ? 'border-emerald-400/50 bg-emerald-500/30'
-              : 'border-white/[0.12] bg-surface-base'}"
-            aria-hidden="true"
-          >
-            <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {cameraAudio
-                ? 'translate-x-4 bg-emerald-300'
-                : 'translate-x-0.5 bg-zinc-400'}"
-            ></span>
-          </span>
-        </button>
-      {/if}
 
-      <!-- Recording Status Line -->
-      {#if session.is_recording && session.recording_path}
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="status"
-        >
-          <span class="flex items-center gap-2">
-            <span
-              class="h-2 w-2 rounded-full bg-rose-400 animate-pulse motion-reduce:animate-none"
-            ></span>
-            Recording to
-            <code class="font-mono text-[11px] text-rose-100" title={session.recording_path}>
-              {basename(session.recording_path)}
-            </code>
-          </span>
-          <span class="text-[11px] text-rose-300/80">Stop cleanly to finalize file</span>
-        </div>
-      {:else if !isSessionActive && session.recording_path && session.status === 'idle'}
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-emerald-500/25 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200"
-          role="status"
-        >
-          <span class="truncate" title={session.recording_path}>
-            Saved recording:
-            <code class="ml-1 font-mono text-[11px] text-emerald-100">
-              {basename(session.recording_path)}
-            </code>
-          </span>
-          <button
-            type="button"
-            onclick={onOpenAdvanced}
-            class="shrink-0 text-[11px] font-medium text-emerald-300 underline-offset-2 hover:underline"
-          >
-            Output folder
-          </button>
-        </div>
-      {:else if recordEnabled && effectiveRecordDir}
-        <div
-          class="flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-surface-card/50 px-3 py-1.5 text-[11px] text-zinc-400"
-        >
-          <span class="truncate" title={effectiveRecordDir}>
-            Recording folder:
-            <code class="ml-1 font-mono text-zinc-300">{effectiveRecordDir}</code>
-          </span>
-          <button
-            type="button"
-            onclick={onOpenAdvanced}
-            class="shrink-0 text-zinc-300 underline-offset-2 hover:text-zinc-100 hover:underline"
-          >
-            Change
-          </button>
-        </div>
-      {/if}
-
-      {#if screenshotNotice}
-        {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {screenshotNotice.tone ===
-          'success'
-            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
-            : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
-          role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
-        >
-          <span class="min-w-0 flex-1 truncate" title={revealTarget ?? screenshotNotice.text}>
-            {screenshotNotice.text}
-          </span>
-          {#if screenshotNotice.tone === 'success' && revealTarget}
-            <button
-              type="button"
-              onclick={() => onOpenFolder(revealTarget)}
-              disabled={openingFolder}
-              class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-400/35 bg-surface-base/60 px-2.5 py-1 text-[11px] font-medium text-emerald-100 transition-colors hover:bg-surface-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          {#if customValidationError}
+            <p
+              class="mt-2.5 rounded-sm border border-warn-border bg-warn-bg px-2.5 py-1.5 text-[11.5px] font-medium text-warn"
+              role="alert"
             >
-              <svg
-                class="h-3.5 w-3.5"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                aria-hidden="true"
-              >
-                <path
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-                />
-              </svg>
-              <span>Open Folder</span>
-            </button>
+              {customValidationError}
+            </p>
           {/if}
-        </div>
-      {/if}
-
-      {#if screenshotOpenError}
-        <div
-          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          {screenshotOpenError}
         </div>
       {/if}
     </div>
 
-    <!-- Primary Action Bar -->
+    <!-- Session Toggles -->
+    <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <button
+        type="button"
+        role="switch"
+        aria-checked={!isCameraMode && turnScreenOff}
+        disabled={isSessionActive || isCameraMode}
+        onclick={onToggleTurnScreenOff}
+        class="flex items-center justify-between gap-3 rounded-md border border-line-subtle bg-window px-3 py-2 text-left transition-colors duration-[150ms] hover:border-line-strong hover:bg-card-hover disabled:opacity-50"
+      >
+        <div class="min-w-0">
+          <span class="block text-[13px] font-medium text-ink-primary">Turn screen off</span>
+          <span class="block text-[11.5px] text-ink-secondary">
+            {isCameraMode ? 'Display mode only' : 'Dim device display'}
+          </span>
+        </div>
+        <span
+          class="ui-switch-track"
+          data-checked={!isCameraMode && turnScreenOff}
+          aria-hidden="true"
+        >
+          <span class="ui-switch-thumb"></span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={!isCameraMode && stayAwake}
+        disabled={isSessionActive || isCameraMode}
+        onclick={onToggleStayAwake}
+        class="flex items-center justify-between gap-3 rounded-md border border-line-subtle bg-window px-3 py-2 text-left transition-colors duration-[150ms] hover:border-line-strong hover:bg-card-hover disabled:opacity-50"
+      >
+        <div class="min-w-0">
+          <span class="block text-[13px] font-medium text-ink-primary">Stay awake</span>
+          <span class="block text-[11.5px] text-ink-secondary">
+            {isCameraMode ? 'Display mode only' : 'Keep awake plugged in'}
+          </span>
+        </div>
+        <span
+          class="ui-switch-track"
+          data-checked={!isCameraMode && stayAwake}
+          aria-hidden="true"
+        >
+          <span class="ui-switch-thumb"></span>
+        </span>
+      </button>
+
+      <button
+        type="button"
+        role="switch"
+        aria-checked={!isCameraMode && audioEnabled}
+        disabled={isSessionActive || isCameraMode}
+        onclick={onToggleAudio}
+        class="flex items-center justify-between gap-3 rounded-md border border-line-subtle bg-window px-3 py-2 text-left transition-colors duration-[150ms] hover:border-line-strong hover:bg-card-hover disabled:opacity-50"
+      >
+        <div class="min-w-0">
+          <span class="block text-[13px] font-medium text-ink-primary">Audio</span>
+          <span class="block text-[11.5px] text-ink-secondary">
+            {isCameraMode ? 'Display mode only' : 'Forward phone audio'}
+          </span>
+        </div>
+        <span
+          class="ui-switch-track"
+          data-checked={!isCameraMode && audioEnabled}
+          aria-hidden="true"
+        >
+          <span class="ui-switch-thumb"></span>
+        </span>
+      </button>
+    </div>
+
+    {#if isCameraMode}
+      <button
+        type="button"
+        role="switch"
+        aria-checked={cameraAudio}
+        disabled={isSessionActive}
+        onclick={onToggleCameraAudio}
+        class="flex items-center justify-between gap-3 rounded-md border border-line-subtle bg-window px-3 py-2.5 text-left transition-colors duration-[150ms] hover:border-line-strong hover:bg-card-hover disabled:opacity-55"
+      >
+        <div class="min-w-0">
+          <span class="block text-[13px] font-medium text-ink-primary">Camera Mic Audio</span>
+          <span class="block text-[11.5px] text-ink-secondary">
+            Muted by default to prevent speaker feedback. Use headphones if enabled.
+          </span>
+        </div>
+        <span class="ui-switch-track" data-checked={cameraAudio} aria-hidden="true">
+          <span class="ui-switch-thumb"></span>
+        </span>
+      </button>
+    {/if}
+
+    <!-- Recording Status Line -->
+    {#if session.is_recording && session.recording_path}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="status"
+      >
+        <span class="flex min-w-0 items-center gap-2">
+          <span class="h-2 w-2 shrink-0 rounded-full bg-danger" aria-hidden="true"></span>
+          <span class="truncate">
+            Recording to
+            <code class="ml-1 font-mono text-[11.5px] font-medium" title={session.recording_path}>
+              {basename(session.recording_path)}
+            </code>
+          </span>
+        </span>
+        <span class="text-[11.5px] font-medium">Stop cleanly to finalize file</span>
+      </div>
+    {:else if !isSessionActive && session.recording_path && session.status === 'idle'}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-live-border bg-live-bg px-3 py-2 text-[12px] text-live"
+        role="status"
+      >
+        <span class="min-w-0 truncate" title={session.recording_path}>
+          Saved recording:
+          <code class="ml-1 font-mono text-[11.5px] font-medium">
+            {basename(session.recording_path)}
+          </code>
+        </span>
+        <button
+          type="button"
+          onclick={onOpenAdvanced}
+          class="shrink-0 text-[11.5px] font-semibold text-live underline-offset-2 hover:underline"
+        >
+          Output folder
+        </button>
+      </div>
+    {:else if recordEnabled && effectiveRecordDir}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-line-subtle bg-tray px-3 py-1.5 text-[11.5px] text-ink-secondary"
+      >
+        <span class="min-w-0 truncate" title={effectiveRecordDir}>
+          Recording folder:
+          <code class="ml-1 font-mono font-medium text-ink-primary">{effectiveRecordDir}</code>
+        </span>
+        <button
+          type="button"
+          onclick={onOpenAdvanced}
+          class="shrink-0 font-medium text-accent-text underline-offset-2 hover:underline"
+        >
+          Change
+        </button>
+      </div>
+    {/if}
+
+    {#if screenshotNotice}
+      {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-[12px] {screenshotNotice.tone ===
+        'success'
+          ? 'border-live-border bg-live-bg text-live'
+          : 'border-danger-border bg-danger-bg text-danger'}"
+        role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
+      >
+        <span class="min-w-0 flex-1 truncate" title={revealTarget ?? screenshotNotice.text}>
+          {screenshotNotice.text}
+        </span>
+        {#if screenshotNotice.tone === 'success' && revealTarget}
+          <button
+            type="button"
+            onclick={() => onOpenFolder(revealTarget)}
+            disabled={openingFolder}
+            class="ui-btn-secondary h-[28px] px-2.5 text-[11.5px]"
+          >
+            <svg
+              class="h-3.5 w-3.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+              />
+            </svg>
+            <span>Open Folder</span>
+          </button>
+        {/if}
+      </div>
+    {/if}
+
+    {#if screenshotOpenError}
+      <div
+        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+        role="alert"
+      >
+        {screenshotOpenError}
+      </div>
+    {/if}
+
+    <!-- Primary Action Footer -->
     <div
-      class="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] bg-surface-card/50 px-4 py-3"
+      class="flex flex-wrap items-center justify-between gap-3 border-t border-line-subtle pt-3.5"
     >
-      <div class="min-w-0 flex-1 space-y-0.5">
+      <div class="min-w-0 flex-1">
         {#if sessionActionError}
-          <p class="text-xs text-rose-300" role="alert">{sessionActionError}</p>
+          <p class="text-[12px] font-medium text-danger" role="alert">{sessionActionError}</p>
         {:else if session.status === 'error'}
-          <p class="text-xs text-rose-300" role="alert">
+          <p class="text-[12px] font-medium text-danger" role="alert">
             {session.message ?? 'Mirror session failed.'}
           </p>
         {:else if isSessionActive}
-          <p class="truncate text-xs text-zinc-200">
+          <p class="truncate text-[12.5px] text-ink-primary">
             {session.message ?? 'Mirroring active.'}
             {#if session.target}
-              <span class="ml-1.5 font-mono text-zinc-400 tabular-nums">{session.target}</span>
+              <span class="ml-1.5 font-mono text-[12px] text-ink-secondary tabular-nums">
+                {session.target}
+              </span>
             {/if}
             {#if session.pid}
-              <span class="ml-1.5 font-mono text-[11px] text-zinc-500 tabular-nums">
+              <span class="ml-1.5 font-mono text-[11.5px] text-ink-muted tabular-nums">
                 PID {session.pid}
               </span>
             {/if}
           </p>
         {:else if effectiveTargetLabel}
-          <p class="truncate text-xs text-zinc-400">
+          <p class="truncate text-[12.5px] text-ink-secondary">
             Target:
-            <span class="ml-1 font-mono text-zinc-200 tabular-nums">{effectiveTargetLabel}</span>
+            <span class="ml-1 font-mono text-[12px] font-medium text-ink-primary tabular-nums">
+              {effectiveTargetLabel}
+            </span>
           </p>
         {:else}
-          <p class="text-xs text-zinc-500">
-            Select a ready device or enter a Wi-Fi host in Advanced to start mirroring.
+          <p class="text-[12.5px] text-ink-muted">
+            Select a ready device or configure a Wi-Fi host in Advanced to start mirroring.
           </p>
         {/if}
       </div>
@@ -762,23 +731,23 @@
           type="button"
           onclick={onStopMirror}
           disabled={sessionBusy}
-          class="inline-flex items-center gap-2 rounded-md border border-rose-500/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          class="ui-btn-danger shrink-0"
         >
-          <span class="h-2 w-2 rounded-sm bg-rose-300"></span>
-          <span>{sessionBusy ? 'Stopping...' : session.is_recording ? 'Stop & Save' : 'Stop'}</span>
+          <span class="h-2 w-2 rounded-[2px] bg-danger" aria-hidden="true"></span>
+          <span>
+            {sessionBusy ? 'Stopping...' : session.is_recording ? 'Stop & Save' : 'Stop'}
+          </span>
         </button>
       {:else}
         <button
           type="button"
           onclick={onStartMirror}
           disabled={!canStartMirror}
-          class="inline-flex items-center gap-2 rounded-md border px-4 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-45 {recordEnabled
-            ? 'border-rose-400/45 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30 focus-visible:ring-rose-400/60'
-            : 'border-emerald-400/40 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30 focus-visible:ring-emerald-400/60'}"
+          class="shrink-0 {recordEnabled ? 'ui-btn-danger' : 'ui-btn-primary'}"
         >
-          <span
-            class="h-2 w-2 rounded-full {recordEnabled ? 'bg-rose-300' : 'bg-emerald-300'}"
-          ></span>
+          {#if recordEnabled}
+            <span class="h-2 w-2 rounded-full bg-danger" aria-hidden="true"></span>
+          {/if}
           <span>
             {sessionBusy
               ? 'Starting...'

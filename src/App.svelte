@@ -9,6 +9,14 @@
   import AppsTab from './lib/components/AppsTab.svelte';
   import FilesTab from './lib/components/FilesTab.svelte';
   import AdvancedTab from './lib/components/AdvancedTab.svelte';
+  import {
+    applyResolvedTheme,
+    getSystemPrefersDark,
+    loadThemePreference,
+    nextThemePreference,
+    resolveTheme,
+    saveThemePreference,
+  } from './lib/theme';
   import type {
     AdbActionResult,
     AdbDevice,
@@ -25,6 +33,7 @@
     TabId,
     TcpProbeResult,
     TelemetrySnapshot,
+    ThemePreference,
     WifiNotice,
   } from './lib/types';
 
@@ -51,6 +60,24 @@
     } catch {
       // Ignore storage access errors.
     }
+  }
+
+  // Theme (System / Daylight / Night)
+  let themePreference = $state<ThemePreference>(loadThemePreference());
+  let systemPrefersDark = $state<boolean>(getSystemPrefersDark());
+  let resolvedTheme = $derived(resolveTheme(themePreference, systemPrefersDark));
+
+  $effect(() => {
+    applyResolvedTheme(resolvedTheme);
+  });
+
+  function handleSetThemePreference(preference: ThemePreference) {
+    themePreference = preference;
+    saveThemePreference(preference);
+  }
+
+  function handleCycleTheme() {
+    handleSetThemePreference(nextThemePreference(themePreference));
   }
 
   // Navigation
@@ -177,11 +204,17 @@
     let maxSize: number | null = null;
     if (sizeTrimmed.length > 0) {
       if (!/^\d+$/.test(sizeTrimmed)) {
-        return { config: null, error: 'Max resolution must be a number (0 for native, or 240–4320).' };
+        return {
+          config: null,
+          error: 'Max resolution must be a number (0 for native, or 240 to 4320).',
+        };
       }
       const parsed = Number.parseInt(sizeTrimmed, 10);
       if (parsed !== 0 && (parsed < 240 || parsed > 4320)) {
-        return { config: null, error: 'Max resolution must be 0 (native) or between 240 and 4320.' };
+        return {
+          config: null,
+          error: 'Max resolution must be 0 (native) or between 240 and 4320.',
+        };
       }
       maxSize = parsed;
     }
@@ -581,7 +614,7 @@
           wifiHost = detectedIp;
           wifiNotice = {
             tone: 'success',
-            text: `TCP/IP enabled on ${detectedIp}:${parsedWifiPort} — unplug USB and click Connect Wi-Fi`,
+            text: `TCP/IP enabled on ${detectedIp}:${parsedWifiPort}. Unplug USB and click Connect Wi-Fi.`,
             meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
           };
         } else {
@@ -765,6 +798,20 @@
     let unlistenTelemetry: UnlistenFn | null = null;
     let disposed = false;
 
+    const mediaQuery =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: dark)')
+        : null;
+
+    const handleColorSchemeChange = (event: MediaQueryListEvent) => {
+      systemPrefersDark = event.matches;
+    };
+
+    if (mediaQuery) {
+      systemPrefersDark = mediaQuery.matches;
+      mediaQuery.addEventListener('change', handleColorSchemeChange);
+    }
+
     void (async () => {
       try {
         const stopSession = await listen<SessionSnapshot>(SESSION_EVENT, (event) => {
@@ -822,14 +869,15 @@
 
     return () => {
       disposed = true;
+      mediaQuery?.removeEventListener('change', handleColorSchemeChange);
       unlistenSession?.();
       unlistenTelemetry?.();
     };
   });
 </script>
 
-<main class="min-h-full bg-surface-base text-zinc-100">
-  <div class="mx-auto flex max-w-3xl flex-col gap-3.5 px-5 py-4">
+<div class="min-h-full bg-window text-ink-primary">
+  <div class="mx-auto flex w-full max-w-[820px] flex-col gap-3 px-4 py-3.5 sm:px-5 sm:py-4">
     <!-- Top Device & Status Bar -->
     <TopBar
       {devices}
@@ -839,205 +887,213 @@
       {canTakeScreenshot}
       {screenshotBusy}
       {session}
-      {osName}
       {engineStatus}
+      {themePreference}
+      {resolvedTheme}
       onSelectSerial={(serial) => {
         selectedSerial = serial;
       }}
       onRefreshDevices={() => refreshDevices()}
       onTakeScreenshot={handleTakeScreenshot}
+      onCycleTheme={handleCycleTheme}
     />
 
-    <!-- Live Telemetry Strip -->
-    <TelemetryStrip {session} {telemetry} />
+    <main class="flex flex-col gap-3">
+      <!-- Live Telemetry Strip -->
+      <TelemetryStrip {session} {telemetry} />
 
-    <!-- Missing Dependency Alert (always visible regardless of active tab) -->
-    {#if missingDeps}
-      <div
-        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
-        role="alert"
-      >
-        <span>
-          Missing external tool ({!scrcpyAvailable && !adbAvailable
-            ? 'scrcpy & adb'
-            : !scrcpyAvailable
-              ? 'scrcpy'
-              : 'adb'}):
-          <code class="ml-1 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
-            {currentInstallHint}
-          </code>
-        </span>
-        <button
-          type="button"
-          onclick={handleRecheckEngine}
-          disabled={recheckingEngine || depsLoading}
-          class="rounded-md border border-amber-400/30 bg-surface-base/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-surface-base disabled:cursor-not-allowed disabled:opacity-50"
+      <!-- Missing Dependency Alert (always visible regardless of active tab) -->
+      {#if missingDeps}
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
+          role="alert"
         >
-          {recheckingEngine || depsLoading ? 'Checking...' : 'Recheck'}
-        </button>
-      </div>
-    {:else if depsError}
-      <div
-        class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200"
-        role="alert"
-      >
-        {depsError}
-      </div>
-    {/if}
+          <span class="min-w-0 break-words">
+            Missing external tool ({!scrcpyAvailable && !adbAvailable
+              ? 'scrcpy & adb'
+              : !scrcpyAvailable
+                ? 'scrcpy'
+                : 'adb'}):
+            <code
+              class="ml-1 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+            >
+              {currentInstallHint}
+            </code>
+          </span>
+          <button
+            type="button"
+            onclick={handleRecheckEngine}
+            disabled={recheckingEngine || depsLoading}
+            class="ui-btn-secondary h-[28px] px-2.5 text-[11.5px]"
+          >
+            {recheckingEngine || depsLoading ? 'Checking...' : 'Recheck'}
+          </button>
+        </div>
+      {:else if depsError}
+        <div
+          class="rounded-md border border-danger-border bg-danger-bg px-3.5 py-2 text-[12px] text-danger"
+          role="alert"
+        >
+          {depsError}
+        </div>
+      {/if}
 
-    <!-- Tab Navigation -->
-    <TabNav
-      {activeTab}
-      {missingDeps}
-      onSelectTab={(tab) => {
-        activeTab = tab;
-      }}
-    />
-
-    <!-- Active Tab Panel -->
-    {#if activeTab === 'control'}
-      <ControlTab
-        {devices}
-        {devicesLoading}
-        {devicesError}
-        {selectedSerial}
-        adbFound={adbAvailable}
-        {quality}
-        {customMaxSize}
-        {customBitRate}
-        {customMaxFps}
-        customValidationError={parsedCustomQuality.error}
-        {mirrorMode}
-        {turnScreenOff}
-        {stayAwake}
-        {audioEnabled}
-        {cameraAudio}
-        {recordEnabled}
-        {effectiveRecordDir}
-        {session}
-        {sessionBusy}
-        {sessionActionError}
-        {effectiveTargetLabel}
-        {canStartMirror}
-        {canTakeScreenshot}
-        {screenshotBusy}
-        {screenshotNotice}
-        {lastScreenshotPath}
-        {openingFolder}
-        {screenshotOpenError}
-        onRefreshDevices={() => refreshDevices()}
-        onSelectSerial={(serial) => {
-          selectedSerial = serial;
-        }}
-        onSelectQuality={(preset) => {
-          quality = preset;
-        }}
-        onSelectMirrorMode={(mode) => {
-          mirrorMode = mode;
-        }}
-        onChangeCustomMaxSize={(val) => {
-          customMaxSize = val;
-        }}
-        onChangeCustomBitRate={(val) => {
-          customBitRate = val;
-        }}
-        onChangeCustomMaxFps={(val) => {
-          customMaxFps = val;
-        }}
-        onToggleTurnScreenOff={() => {
-          turnScreenOff = !turnScreenOff;
-        }}
-        onToggleStayAwake={() => {
-          stayAwake = !stayAwake;
-        }}
-        onToggleAudio={() => {
-          audioEnabled = !audioEnabled;
-        }}
-        onToggleCameraAudio={() => {
-          cameraAudio = !cameraAudio;
-        }}
-        onToggleRecord={() => {
-          recordEnabled = !recordEnabled;
-        }}
-        onStartMirror={handleStartMirror}
-        onStopMirror={handleStopMirror}
-        onTakeScreenshot={handleTakeScreenshot}
-        onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
-        onOpenAdvanced={() => {
-          activeTab = 'advanced';
-        }}
-      />
-    {:else if activeTab === 'apps'}
-      <AppsTab
-        {selectedDevice}
-        adbFound={adbAvailable}
-        scrcpyFound={scrcpyAvailable}
-        buildLaunchConfig={buildMirrorConfig}
-      />
-    {:else if activeTab === 'files'}
-      <FilesTab
-        {selectedDevice}
-        adbFound={adbAvailable}
-        {defaultScreenshotsDir}
-        {lastScreenshotPath}
-        {screenshotBusy}
-        {screenshotNotice}
-        {openingFolder}
-        {screenshotOpenError}
-        onTakeScreenshot={handleTakeScreenshot}
-        onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
-      />
-    {:else}
-      <AdvancedTab
-        {deps}
-        {depsLoading}
-        {depsError}
+      <!-- Tab Navigation -->
+      <TabNav
+        {activeTab}
         {missingDeps}
-        {engineStatus}
-        {recheckingEngine}
-        {engineError}
-        installHint={currentInstallHint}
-        {osName}
-        {wifiHost}
-        {wifiPort}
-        {parsedWifiPort}
-        {wifiBusy}
-        {wifiNotice}
-        {readyUsbDevice}
-        {defaultRecordDir}
-        {customRecordDir}
-        {isSessionActive}
-        {openingFolder}
-        {recordOpenError}
-        onChangeWifiHost={(val) => {
-          wifiHost = val;
+        onSelectTab={(tab) => {
+          activeTab = tab;
         }}
-        onChangeWifiPort={(val) => {
-          wifiPort = val;
-        }}
-        onProbeTcp={handleProbeTcp}
-        onConnectWifi={handleConnectWifi}
-        onEnableTcpip={handleEnableTcpip}
-        onDetectWifiIp={handleDetectWifiIp}
-        onChangeCustomRecordDir={(val) => {
-          customRecordDir = val;
-          recordOpenError = null;
-        }}
-        onResetRecordDir={() => {
-          customRecordDir = '';
-          recordOpenError = null;
-        }}
-        onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
-        onSetEnginePreference={handleSetEnginePreference}
-        onRecheckEngine={handleRecheckEngine}
       />
-    {/if}
 
-    <footer class="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
-      <span>Phase 3 &middot; Apps, Files, Screenshots &amp; Camera</span>
+      <!-- Active Tab Panel -->
+      {#if activeTab === 'control'}
+        <ControlTab
+          {devices}
+          {devicesLoading}
+          {devicesError}
+          {selectedSerial}
+          adbFound={adbAvailable}
+          {quality}
+          {customMaxSize}
+          {customBitRate}
+          {customMaxFps}
+          customValidationError={parsedCustomQuality.error}
+          {mirrorMode}
+          {turnScreenOff}
+          {stayAwake}
+          {audioEnabled}
+          {cameraAudio}
+          {recordEnabled}
+          {effectiveRecordDir}
+          {session}
+          {sessionBusy}
+          {sessionActionError}
+          {effectiveTargetLabel}
+          {canStartMirror}
+          {canTakeScreenshot}
+          {screenshotBusy}
+          {screenshotNotice}
+          {lastScreenshotPath}
+          {openingFolder}
+          {screenshotOpenError}
+          onRefreshDevices={() => refreshDevices()}
+          onSelectSerial={(serial) => {
+            selectedSerial = serial;
+          }}
+          onSelectQuality={(preset) => {
+            quality = preset;
+          }}
+          onSelectMirrorMode={(mode) => {
+            mirrorMode = mode;
+          }}
+          onChangeCustomMaxSize={(val) => {
+            customMaxSize = val;
+          }}
+          onChangeCustomBitRate={(val) => {
+            customBitRate = val;
+          }}
+          onChangeCustomMaxFps={(val) => {
+            customMaxFps = val;
+          }}
+          onToggleTurnScreenOff={() => {
+            turnScreenOff = !turnScreenOff;
+          }}
+          onToggleStayAwake={() => {
+            stayAwake = !stayAwake;
+          }}
+          onToggleAudio={() => {
+            audioEnabled = !audioEnabled;
+          }}
+          onToggleCameraAudio={() => {
+            cameraAudio = !cameraAudio;
+          }}
+          onToggleRecord={() => {
+            recordEnabled = !recordEnabled;
+          }}
+          onStartMirror={handleStartMirror}
+          onStopMirror={handleStopMirror}
+          onTakeScreenshot={handleTakeScreenshot}
+          onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
+          onOpenAdvanced={() => {
+            activeTab = 'advanced';
+          }}
+        />
+      {:else if activeTab === 'apps'}
+        <AppsTab
+          {selectedDevice}
+          adbFound={adbAvailable}
+          scrcpyFound={scrcpyAvailable}
+          buildLaunchConfig={buildMirrorConfig}
+        />
+      {:else if activeTab === 'files'}
+        <FilesTab
+          {selectedDevice}
+          adbFound={adbAvailable}
+          {defaultScreenshotsDir}
+          {lastScreenshotPath}
+          {screenshotBusy}
+          {screenshotNotice}
+          {openingFolder}
+          {screenshotOpenError}
+          onTakeScreenshot={handleTakeScreenshot}
+          onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
+        />
+      {:else}
+        <AdvancedTab
+          {deps}
+          {depsLoading}
+          {depsError}
+          {missingDeps}
+          {engineStatus}
+          {recheckingEngine}
+          {engineError}
+          installHint={currentInstallHint}
+          {osName}
+          {themePreference}
+          {wifiHost}
+          {wifiPort}
+          {parsedWifiPort}
+          {wifiBusy}
+          {wifiNotice}
+          {readyUsbDevice}
+          {defaultRecordDir}
+          {customRecordDir}
+          {isSessionActive}
+          {openingFolder}
+          {recordOpenError}
+          onSetThemePreference={handleSetThemePreference}
+          onChangeWifiHost={(val) => {
+            wifiHost = val;
+          }}
+          onChangeWifiPort={(val) => {
+            wifiPort = val;
+          }}
+          onProbeTcp={handleProbeTcp}
+          onConnectWifi={handleConnectWifi}
+          onEnableTcpip={handleEnableTcpip}
+          onDetectWifiIp={handleDetectWifiIp}
+          onChangeCustomRecordDir={(val) => {
+            customRecordDir = val;
+            recordOpenError = null;
+          }}
+          onResetRecordDir={() => {
+            customRecordDir = '';
+            recordOpenError = null;
+          }}
+          onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
+          onSetEnginePreference={handleSetEnginePreference}
+          onRecheckEngine={handleRecheckEngine}
+        />
+      {/if}
+    </main>
+
+    <footer class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px] text-ink-secondary">
+      <span>Mirandro v2.0 &middot; {osName}</span>
       {#if lastRefreshedAt}
-        <span class="tabular-nums">Devices refreshed {lastRefreshedAt}</span>
+        <span class="font-mono text-[11px] tabular-nums">Devices refreshed {lastRefreshedAt}</span>
       {/if}
     </footer>
   </div>
-</main>
+</div>

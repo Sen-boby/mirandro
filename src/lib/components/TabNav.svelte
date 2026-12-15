@@ -37,34 +37,35 @@
   }
 </script>
 
-<div
-  class="flex items-center gap-1 rounded-lg border border-white/[0.08] bg-surface-elevated p-1"
-  role="tablist"
-  aria-label="Mirandro workspace tabs"
->
-  {#each TABS as tab, index (tab.id)}
-    {@const selected = activeTab === tab.id}
-    <button
-      type="button"
-      role="tab"
-      id={`tab-${tab.id}`}
-      aria-selected={selected}
-      aria-controls={`panel-${tab.id}`}
-      tabindex={selected ? 0 : -1}
-      onclick={() => onSelectTab(tab.id)}
-      onkeydown={(e) => handleKeydown(e, index)}
-      class="flex flex-1 items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 {selected
-        ? 'bg-surface-card text-zinc-50 shadow-sm ring-1 ring-white/[0.08]'
-        : 'text-zinc-400 hover:bg-surface-hover/60 hover:text-zinc-200'}"
-    >
-      <span>{tab.label}</span>
-      {#if tab.id === 'advanced' && missingDeps}
-        <span
-          class="h-1.5 w-1.5 rounded-full bg-amber-400"
-          title="Missing external dependencies"
-          aria-hidden="true"
-        ></span>
-      {/if}
-    </button>
-  {/each}
-</div>
+<nav aria-label="Workspace sections">
+  <div
+    class="ui-segment-track flex h-[36px] w-full"
+    role="tablist"
+    aria-label="Mirandro workspace tabs"
+  >
+    {#each TABS as tab, index (tab.id)}
+      {@const selected = activeTab === tab.id}
+      <button
+        type="button"
+        role="tab"
+        id={`tab-${tab.id}`}
+        aria-selected={selected}
+        aria-controls={`panel-${tab.id}`}
+        tabindex={selected ? 0 : -1}
+        onclick={() => onSelectTab(tab.id)}
+        onkeydown={(e) => handleKeydown(e, index)}
+        class="ui-segment-btn h-full flex-1 px-3 py-0 text-[12.5px]"
+      >
+        <span>{tab.label}</span>
+        {#if tab.id === 'advanced' && missingDeps}
+          <span
+            class="h-1.5 w-1.5 shrink-0 rounded-full bg-warn"
+            title="Missing external dependencies"
+            aria-hidden="true"
+          ></span>
+          <span class="sr-only">(missing dependencies)</span>
+        {/if}
+      </button>
+    {/each}
+  </div>
+</nav>

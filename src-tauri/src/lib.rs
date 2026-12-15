@@ -1,6 +1,7 @@
 mod adb;
 mod apps;
 mod dependencies;
+pub mod engine;
 mod files;
 mod process;
 mod session;
@@ -22,6 +23,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             dependencies::check_dependencies,
+            engine::get_engine_status,
             adb::list_devices,
             adb::probe_tcp,
             adb::enable_tcpip,

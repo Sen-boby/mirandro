@@ -1,11 +1,14 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
@@ -146,6 +149,29 @@ pub fn locate_binary(name: &str) -> Option<PathBuf> {
     None
 }
 
+/// Check whether `path` is a regular file that can be executed on the current OS.
+///
+/// On Unix this verifies the file exists as a regular file and has at least one execute bit set.
+/// On Windows and other platforms it checks that `path` is a regular file.
+pub fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+
+    #[cfg(unix)]
+    {
+        metadata.permissions().mode() & 0o111 != 0
+    }
+
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 /// Resolve an external tool to its discovered path, or fall back to its bare name.
 pub fn resolve_binary(name: &str) -> PathBuf {
     locate_binary(name).unwrap_or_else(|| PathBuf::from(name))
@@ -224,6 +250,23 @@ where
     I: IntoIterator<Item = A>,
     A: AsRef<OsStr>,
 {
+    run_command_with_env_and_timeout(program, args, &[], &[], timeout)
+}
+
+/// Run a short-lived command with explicit environment overrides and removals,
+/// timeout enforcement, bounded pipe draining, and guaranteed child reaping.
+pub fn run_command_with_env_and_timeout<S, I, A>(
+    program: S,
+    args: I,
+    env_overrides: &[(String, String)],
+    env_removals: &[&str],
+    timeout: Duration,
+) -> Result<CommandOutput, ProcessError>
+where
+    S: AsRef<OsStr>,
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
     let program_ref = program.as_ref();
     let program_name = program_ref.to_string_lossy().into_owned();
 
@@ -232,6 +275,13 @@ where
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    for key in env_removals {
+        cmd.env_remove(key);
+    }
+    for (key, value) in env_overrides {
+        cmd.env(key, value);
+    }
 
     let mut child = cmd.spawn().map_err(|source| {
         if source.kind() == io::ErrorKind::NotFound {

@@ -24,10 +24,10 @@ jobs:
             platform: ubuntu-latest
             rust_targets: ''
             args: --bundles deb,appimage
-          - label: Windows (.msi & .exe)
+          - label: ${{ contains(github.ref_name, '-') && 'Windows (.exe)' || 'Windows (.msi & .exe)' }}
             platform: windows-latest
             rust_targets: ''
-            args: --bundles msi,nsis
+            args: ${{ contains(github.ref_name, '-') && '--bundles nsis' || '--bundles msi,nsis' }}
 
     steps:
       - name: Checkout repository

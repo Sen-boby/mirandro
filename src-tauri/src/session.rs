@@ -3,15 +3,18 @@ use crate::adb::{
     TCP_PROBE_TIMEOUT,
 };
 use crate::process::{self, locate_binary, resolve_binary};
+use crate::telemetry::{TelemetryState, TelemetryTarget};
+use crate::tray;
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const SESSION_EVENT_NAME: &str = "mirandro://session-state";
 
@@ -21,20 +24,32 @@ const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const LIVE_FALLBACK_DELAY: Duration = Duration::from_millis(1500);
 const DEFAULT_ADB_TCP_PORT: u16 = 5555;
 
+const CUSTOM_DEFAULT_MAX_SIZE: u32 = 1280;
+const CUSTOM_DEFAULT_BIT_RATE: &str = "4M";
+const CUSTOM_DEFAULT_MAX_FPS: u32 = 60;
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum QualityPreset {
     Saver,
     Balanced,
     Sharp,
+    Custom,
 }
 
-impl QualityPreset {
-    pub fn scrcpy_args(self) -> [&'static str; 3] {
-        match self {
-            QualityPreset::Saver => ["--max-size=960", "--video-bit-rate=2M", "--max-fps=30"],
-            QualityPreset::Balanced => ["--max-size=1080", "--video-bit-rate=3M", "--max-fps=60"],
-            QualityPreset::Sharp => ["--max-size=1600", "--video-bit-rate=6M", "--max-fps=60"],
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CustomQualityConfig {
+    pub max_size: Option<u32>,
+    pub video_bit_rate: Option<String>,
+    pub max_fps: Option<u32>,
+}
+
+impl Default for CustomQualityConfig {
+    fn default() -> Self {
+        Self {
+            max_size: Some(CUSTOM_DEFAULT_MAX_SIZE),
+            video_bit_rate: Some(CUSTOM_DEFAULT_BIT_RATE.to_string()),
+            max_fps: Some(CUSTOM_DEFAULT_MAX_FPS),
         }
     }
 }
@@ -54,9 +69,16 @@ pub struct MirrorConfig {
     pub wifi_host: Option<String>,
     pub wifi_port: Option<u16>,
     pub quality: QualityPreset,
+    #[serde(default)]
+    pub custom_quality: Option<CustomQualityConfig>,
     pub turn_screen_off: bool,
     pub stay_awake: bool,
     pub audio_enabled: bool,
+    #[serde(default)]
+    pub record_enabled: bool,
+    #[serde(default)]
+    pub record_dir: Option<String>,
+    #[serde(default)]
     pub record_path: Option<String>,
 }
 
@@ -68,6 +90,8 @@ pub struct SessionSnapshot {
     pub pid: Option<u32>,
     pub message: Option<String>,
     pub exit_code: Option<i32>,
+    pub recording_path: Option<String>,
+    pub is_recording: bool,
 }
 
 impl SessionSnapshot {
@@ -79,6 +103,8 @@ impl SessionSnapshot {
             pid: None,
             message,
             exit_code: None,
+            recording_path: None,
+            is_recording: false,
         }
     }
 }
@@ -88,6 +114,8 @@ struct LaunchSpec {
     args: Vec<String>,
     target_label: String,
     tcp_probe_target: Option<(String, u16)>,
+    telemetry_target: TelemetryTarget,
+    recording_path: Option<String>,
 }
 
 struct ActiveSession {
@@ -100,6 +128,7 @@ struct SessionStateInner {
     next_session_id: u64,
     snapshot: SessionSnapshot,
     active: Option<Arc<ActiveSession>>,
+    last_config: Option<MirrorConfig>,
 }
 
 #[derive(Clone)]
@@ -114,6 +143,7 @@ impl AppState {
                 next_session_id: 0,
                 snapshot: SessionSnapshot::idle(None),
                 active: None,
+                last_config: None,
             })),
         }
     }
@@ -121,6 +151,16 @@ impl AppState {
     pub fn snapshot(&self) -> SessionSnapshot {
         let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         guard.snapshot.clone()
+    }
+
+    pub fn last_config(&self) -> Option<MirrorConfig> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.last_config.clone()
+    }
+
+    pub fn has_last_config(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.last_config.is_some()
     }
 
     /// Gracefully stop any running `scrcpy` child when the desktop app exits.
@@ -146,11 +186,191 @@ fn validate_record_path(path: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
+fn validate_video_bit_rate(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Video bitrate cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('-') || trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("Video bitrate contains invalid characters.".to_string());
+    }
+
+    let bytes = trimmed.as_bytes();
+    let last = *bytes.last().unwrap_or(&0) as char;
+    let (digits, suffix) = match last {
+        'k' | 'K' => (&trimmed[..trimmed.len() - 1], "K"),
+        'm' | 'M' => (&trimmed[..trimmed.len() - 1], "M"),
+        _ => (trimmed, ""),
+    };
+
+    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(
+            "Video bitrate must be a positive number with optional K or M suffix (e.g. 4M, 8000K)."
+                .to_string(),
+        );
+    }
+
+    let numeric = digits
+        .parse::<u64>()
+        .map_err(|_| "Video bitrate value is out of range.".to_string())?;
+    if numeric == 0 {
+        return Err("Video bitrate must be greater than zero.".to_string());
+    }
+
+    Ok(format!("{numeric}{suffix}"))
+}
+
+fn build_quality_args(
+    preset: QualityPreset,
+    custom: Option<&CustomQualityConfig>,
+) -> Result<Vec<String>, String> {
+    match preset {
+        QualityPreset::Saver => Ok(vec![
+            "--max-size=960".to_string(),
+            "--video-bit-rate=2M".to_string(),
+            "--max-fps=30".to_string(),
+        ]),
+        QualityPreset::Balanced => Ok(vec![
+            "--max-size=1080".to_string(),
+            "--video-bit-rate=3M".to_string(),
+            "--max-fps=60".to_string(),
+        ]),
+        QualityPreset::Sharp => Ok(vec![
+            "--max-size=1600".to_string(),
+            "--video-bit-rate=6M".to_string(),
+            "--max-fps=60".to_string(),
+        ]),
+        QualityPreset::Custom => {
+            let defaults = CustomQualityConfig::default();
+            let cfg = custom.unwrap_or(&defaults);
+            let mut flags = Vec::with_capacity(3);
+
+            if let Some(max_size) = cfg.max_size {
+                if max_size != 0 && !(240..=4320).contains(&max_size) {
+                    return Err(
+                        "Custom max resolution must be 0 (native) or between 240 and 4320."
+                            .to_string(),
+                    );
+                }
+                flags.push(format!("--max-size={max_size}"));
+            }
+
+            if let Some(raw_rate) = cfg.video_bit_rate.as_deref() {
+                if !raw_rate.trim().is_empty() {
+                    let normalized = validate_video_bit_rate(raw_rate)?;
+                    flags.push(format!("--video-bit-rate={normalized}"));
+                }
+            }
+
+            if let Some(max_fps) = cfg.max_fps {
+                if !(1..=240).contains(&max_fps) {
+                    return Err("Custom max FPS must be between 1 and 240.".to_string());
+                }
+                flags.push(format!("--max-fps={max_fps}"));
+            }
+
+            Ok(flags)
+        }
+    }
+}
+
+/// Convert days since Unix epoch (1970-01-01) into `(year, month, day)` using
+/// Howard Hinnant's proleptic Gregorian algorithm.
+fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
+    let z = days_since_epoch + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    (year, m as u32, d as u32)
+}
+
+/// Format a cross-platform safe timestamped `.mkv` recording filename from Unix seconds (UTC).
+pub fn format_recording_filename(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+    let (year, month, day) = civil_from_days(days);
+    format!("mirandro-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}.mkv")
+}
+
+fn current_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Resolve the cross-platform default recordings directory via Tauri's path resolver.
+pub fn resolve_default_recordings_dir(app: &AppHandle) -> PathBuf {
+    let base = app
+        .path()
+        .video_dir()
+        .or_else(|_| app.path().desktop_dir())
+        .or_else(|_| app.path().document_dir())
+        .or_else(|_| app.path().home_dir())
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("Mirandro")
+}
+
+fn resolve_recording_path(
+    app: &AppHandle,
+    config: &MirrorConfig,
+) -> Result<Option<String>, String> {
+    if let Some(explicit) = config
+        .record_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let valid = validate_record_path(explicit)?;
+        if let Some(parent) = Path::new(&valid).parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|err| format!("Failed to prepare recording directory: {err}"))?;
+            }
+        }
+        return Ok(Some(valid));
+    }
+
+    if !config.record_enabled {
+        return Ok(None);
+    }
+
+    let dir = match config
+        .record_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(custom_dir) => PathBuf::from(validate_record_path(custom_dir)?),
+        None => resolve_default_recordings_dir(app),
+    };
+
+    std::fs::create_dir_all(&dir)
+        .map_err(|err| format!("Failed to create recordings folder: {err}"))?;
+
+    let full_path = dir.join(format_recording_filename(current_unix_secs()));
+    let path_str = full_path
+        .to_str()
+        .ok_or_else(|| "Recording path contains non-UTF-8 characters.".to_string())?;
+    let valid = validate_record_path(path_str)?;
+    Ok(Some(valid))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedTarget {
     flag: String,
     label: String,
     tcp_probe_target: Option<(String, u16)>,
+    telemetry_target: TelemetryTarget,
 }
 
 fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, String> {
@@ -168,19 +388,23 @@ fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, String> {
     if let Some(serial) = serial_trimmed {
         let valid_serial = validate_serial(serial)?;
         let tcp_probe_target = split_host_port(&valid_serial);
+        let telemetry_target = TelemetryTarget::from_serial(&valid_serial)?;
         Ok(ResolvedTarget {
             flag: format!("--serial={valid_serial}"),
             label: valid_serial,
             tcp_probe_target,
+            telemetry_target,
         })
     } else if let Some(host) = wifi_host_trimmed {
         let port = config.wifi_port.unwrap_or(DEFAULT_ADB_TCP_PORT);
         let (clean_host, valid_port) = validate_host_port(host, port)?;
         let formatted = format_wifi_target(&clean_host, valid_port);
+        let telemetry_target = TelemetryTarget::from_wifi(&clean_host, valid_port)?;
         Ok(ResolvedTarget {
             flag: format!("--tcpip={formatted}"),
             label: formatted,
             tcp_probe_target: Some((clean_host, valid_port)),
+            telemetry_target,
         })
     } else {
         Err("Select an ADB device or enter a Wi-Fi host and port before starting.".to_string())
@@ -190,12 +414,11 @@ fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, String> {
 /// Build validated CLI arguments for `scrcpy` from a `MirrorConfig`.
 pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
     let target = resolve_target(config)?;
-    let mut args = Vec::with_capacity(12);
-    args.push(target.flag);
+    let quality_flags = build_quality_args(config.quality, config.custom_quality.as_ref())?;
 
-    for flag in config.quality.scrcpy_args() {
-        args.push(flag.to_string());
-    }
+    let mut args = Vec::with_capacity(14);
+    args.push(target.flag);
+    args.extend(quality_flags);
 
     if config.turn_screen_off {
         args.push("--turn-screen-off".to_string());
@@ -215,20 +438,27 @@ pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
         }
     }
 
+    args.push("--print-fps".to_string());
     args.push("--pause-on-exit=false".to_string());
     args.push("--no-terminal-title".to_string());
 
     Ok(args)
 }
 
-fn build_launch_spec(config: &MirrorConfig) -> Result<LaunchSpec, String> {
+fn build_launch_spec(app: &AppHandle, config: &MirrorConfig) -> Result<LaunchSpec, String> {
     let target = resolve_target(config)?;
-    let args = build_scrcpy_args(config)?;
+    let resolved_record_path = resolve_recording_path(app, config)?;
+
+    let mut effective_config = config.clone();
+    effective_config.record_path = resolved_record_path.clone();
+    let args = build_scrcpy_args(&effective_config)?;
 
     Ok(LaunchSpec {
         args,
         target_label: target.label,
         tcp_probe_target: target.tcp_probe_target,
+        telemetry_target: target.telemetry_target,
+        recording_path: resolved_record_path,
     })
 }
 
@@ -238,6 +468,29 @@ fn line_indicates_live(line: &str) -> bool {
         || trimmed.contains("INFO: Renderer:")
         || trimmed.contains("[server] INFO: Device:")
         || trimmed.contains("INFO: Recording started")
+}
+
+/// Extract measured FPS from `scrcpy --print-fps` output lines such as
+/// `INFO: 60 fps (+0 frames skipped)` or `INFO: [fps] 59 fps`.
+pub fn extract_fps_line(line: &str) -> Option<u32> {
+    let trimmed = line.trim();
+    if !trimmed.contains("fps") {
+        return None;
+    }
+
+    let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+    for window in tokens.windows(2) {
+        let candidate = window[0];
+        let unit = window[1].trim_end_matches(|c: char| !c.is_ascii_alphabetic());
+        if unit.eq_ignore_ascii_case("fps") {
+            if let Ok(value) = candidate.parse::<f32>() {
+                if value.is_finite() && (0.0..=1000.0).contains(&value) {
+                    return Some(value.round() as u32);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn extract_error_line(line: &str) -> Option<String> {
@@ -264,6 +517,7 @@ fn extract_error_line(line: &str) -> Option<String> {
 
 fn spawn_output_watcher<R: Read + Send + 'static>(
     reader: R,
+    app: AppHandle,
     saw_live: Arc<AtomicBool>,
     last_error: Arc<Mutex<Option<String>>>,
 ) {
@@ -276,6 +530,11 @@ fn spawn_output_watcher<R: Read + Send + 'static>(
             if line_indicates_live(&line) {
                 saw_live.store(true, Ordering::SeqCst);
             }
+            if let Some(fps) = extract_fps_line(&line) {
+                if let Some(telemetry) = app.try_state::<TelemetryState>() {
+                    telemetry.update_live_fps(&app, Some(fps));
+                }
+            }
             if let Some(err_detail) = extract_error_line(&line) {
                 if let Ok(mut guard) = last_error.lock() {
                     *guard = Some(err_detail);
@@ -285,11 +544,24 @@ fn spawn_output_watcher<R: Read + Send + 'static>(
     });
 }
 
-fn emit_snapshot(app: &AppHandle, snapshot: &SessionSnapshot) {
+fn emit_snapshot(app: &AppHandle, state: &AppState, snapshot: &SessionSnapshot) {
     let _ = app.emit(SESSION_EVENT_NAME, snapshot);
+    tray::sync_tray_state(app, snapshot, state.has_last_config());
 }
 
-fn fail_session(state: &AppState, app: &AppHandle, session_id: u64, message: String, code: Option<i32>) {
+fn clear_session_telemetry(app: &AppHandle) {
+    if let Some(telemetry) = app.try_state::<TelemetryState>() {
+        telemetry.set_session_target(app, None);
+    }
+}
+
+fn fail_session(
+    state: &AppState,
+    app: &AppHandle,
+    session_id: u64,
+    message: String,
+    code: Option<i32>,
+) {
     let emitted = {
         let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         let is_current = guard
@@ -307,10 +579,13 @@ fn fail_session(state: &AppState, app: &AppHandle, session_id: u64, message: Str
             pid: None,
             message: Some(message),
             exit_code: code,
+            recording_path: guard.snapshot.recording_path.clone(),
+            is_recording: false,
         };
         guard.snapshot.clone()
     };
-    emit_snapshot(app, &emitted);
+    clear_session_telemetry(app);
+    emit_snapshot(app, state, &emitted);
 }
 
 fn finish_session_idle(
@@ -329,18 +604,27 @@ fn finish_session_idle(
         if !is_current {
             return;
         }
+        let saved_recording = guard.snapshot.recording_path.clone();
+        let final_message = if saved_recording.is_some() && !message.contains("Recording") {
+            format!("{message} Recording saved.")
+        } else {
+            message
+        };
         guard.active = None;
         guard.snapshot = SessionSnapshot {
             status: SessionStatus::Idle,
             target: None,
             preset: None,
             pid: None,
-            message: Some(message),
+            message: Some(final_message),
             exit_code,
+            recording_path: saved_recording,
+            is_recording: false,
         };
         guard.snapshot.clone()
     };
-    emit_snapshot(app, &emitted);
+    clear_session_telemetry(app);
+    emit_snapshot(app, state, &emitted);
 }
 
 fn update_active_snapshot<F>(state: &AppState, app: &AppHandle, session_id: u64, mutate: F)
@@ -359,7 +643,7 @@ where
         mutate(&mut guard.snapshot);
         guard.snapshot.clone()
     };
-    emit_snapshot(app, &emitted);
+    emit_snapshot(app, state, &emitted);
 }
 
 fn terminate_child_slot_gracefully(child_slot: &Arc<Mutex<Option<Child>>>) {
@@ -455,7 +739,8 @@ fn stop_active_session_blocking(state: &AppState, app: Option<&AppHandle>) -> Se
                 let snap = guard.snapshot.clone();
                 drop(guard);
                 if let Some(handle) = app {
-                    emit_snapshot(handle, &snap);
+                    clear_session_telemetry(handle);
+                    emit_snapshot(handle, state, &snap);
                 }
                 return snap;
             }
@@ -473,19 +758,39 @@ fn stop_active_session_blocking(state: &AppState, app: Option<&AppHandle>) -> Se
                 .as_ref()
                 .is_some_and(|current| current.session_id == active.session_id)
             {
+                let saved_recording = guard.snapshot.recording_path.clone();
+                let msg = if saved_recording.is_some() {
+                    "Mirror session stopped. Recording saved.".to_string()
+                } else {
+                    "Mirror session stopped.".to_string()
+                };
                 guard.active = None;
-                guard.snapshot = SessionSnapshot::idle(Some("Mirror session stopped.".to_string()));
+                guard.snapshot = SessionSnapshot {
+                    status: SessionStatus::Idle,
+                    target: None,
+                    preset: None,
+                    pid: None,
+                    message: Some(msg),
+                    exit_code: None,
+                    recording_path: saved_recording,
+                    is_recording: false,
+                };
             }
             guard.snapshot.clone()
         };
 
         if let Some(handle) = app {
-            emit_snapshot(handle, &final_snapshot);
+            clear_session_telemetry(handle);
+            emit_snapshot(handle, state, &final_snapshot);
         }
         return final_snapshot;
     }
 
     state.snapshot()
+}
+
+pub fn stop_mirror_blocking(state: &AppState, app: &AppHandle) -> SessionSnapshot {
+    stop_active_session_blocking(state, Some(app))
 }
 
 fn run_session_worker(
@@ -544,10 +849,20 @@ fn run_session_worker(
     let last_error = Arc::new(Mutex::new(None::<String>));
 
     if let Some(stdout) = child.stdout.take() {
-        spawn_output_watcher(stdout, Arc::clone(&saw_live), Arc::clone(&last_error));
+        spawn_output_watcher(
+            stdout,
+            app.clone(),
+            Arc::clone(&saw_live),
+            Arc::clone(&last_error),
+        );
     }
     if let Some(stderr) = child.stderr.take() {
-        spawn_output_watcher(stderr, Arc::clone(&saw_live), Arc::clone(&last_error));
+        spawn_output_watcher(
+            stderr,
+            app.clone(),
+            Arc::clone(&saw_live),
+            Arc::clone(&last_error),
+        );
     }
 
     {
@@ -606,10 +921,7 @@ fn run_session_worker(
             }
             // Brief grace window so stdout/stderr drainer threads capture the final ERROR line.
             thread::sleep(Duration::from_millis(60));
-            let captured_error = last_error
-                .lock()
-                .ok()
-                .and_then(|guard| guard.clone());
+            let captured_error = last_error.lock().ok().and_then(|guard| guard.clone());
 
             match outcome {
                 Ok(status) => {
@@ -656,7 +968,11 @@ fn run_session_worker(
             update_active_snapshot(&state, &app, session_id, |snap| {
                 if snap.status == SessionStatus::Connecting {
                     snap.status = SessionStatus::Live;
-                    snap.message = Some("Mirroring active.".to_string());
+                    snap.message = Some(if snap.is_recording {
+                        "Mirroring and recording active.".to_string()
+                    } else {
+                        "Mirroring active.".to_string()
+                    });
                 }
             });
         }
@@ -665,18 +981,18 @@ fn run_session_worker(
     }
 }
 
-#[tauri::command]
-pub fn get_session_status(state: State<'_, AppState>) -> SessionSnapshot {
-    state.snapshot()
-}
-
-#[tauri::command]
-pub async fn start_mirror(
-    app: AppHandle,
-    state: State<'_, AppState>,
+pub fn start_mirror_with_config(
+    app: &AppHandle,
+    state: &AppState,
     config: MirrorConfig,
 ) -> Result<SessionSnapshot, String> {
-    let spec = build_launch_spec(&config)?;
+    let spec = build_launch_spec(app, &config)?;
+
+    // Preserve user intent for tray restarts while clearing one-shot generated filenames.
+    let mut stored_config = config.clone();
+    if stored_config.record_enabled {
+        stored_config.record_path = None;
+    }
 
     let (active, initial_snapshot) = {
         let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -700,28 +1016,67 @@ pub async fn start_mirror(
             stop_requested: Arc::new(AtomicBool::new(false)),
         });
 
+        let is_recording = spec.recording_path.is_some();
         let snapshot = SessionSnapshot {
             status: SessionStatus::Connecting,
             target: Some(spec.target_label.clone()),
             preset: Some(config.quality),
             pid: None,
-            message: Some("Starting mirror session...".to_string()),
+            message: Some(if is_recording {
+                "Starting mirror session with recording...".to_string()
+            } else {
+                "Starting mirror session...".to_string()
+            }),
             exit_code: None,
+            recording_path: spec.recording_path.clone(),
+            is_recording,
         };
 
         guard.active = Some(Arc::clone(&active));
         guard.snapshot = snapshot.clone();
+        guard.last_config = Some(stored_config);
         (active, snapshot)
     };
 
-    emit_snapshot(&app, &initial_snapshot);
+    if let Some(telemetry) = app.try_state::<TelemetryState>() {
+        telemetry.set_session_target(app, Some(spec.telemetry_target.clone()));
+    }
+    emit_snapshot(app, state, &initial_snapshot);
 
-    let worker_state = state.inner().clone();
+    let worker_state = state.clone();
+    let worker_app = app.clone();
     thread::spawn(move || {
-        run_session_worker(app, worker_state, active, spec);
+        run_session_worker(worker_app, worker_state, active, spec);
     });
 
     Ok(initial_snapshot)
+}
+
+#[tauri::command]
+pub fn get_default_recordings_dir(app: AppHandle) -> Result<String, String> {
+    let dir = resolve_default_recordings_dir(&app);
+    dir.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "Default recordings directory path is not valid UTF-8.".to_string())
+}
+
+#[tauri::command]
+pub fn get_session_status(state: State<'_, AppState>) -> SessionSnapshot {
+    state.snapshot()
+}
+
+#[tauri::command]
+pub async fn start_mirror(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    config: MirrorConfig,
+) -> Result<SessionSnapshot, String> {
+    let worker_state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        start_mirror_with_config(&app, &worker_state, config)
+    })
+    .await
+    .map_err(|err| format!("Failed to start mirror session: {err}"))?
 }
 
 #[tauri::command]
@@ -740,20 +1095,32 @@ pub async fn stop_mirror(
 #[cfg(test)]
 mod tests {
     use super::{
-        build_scrcpy_args, extract_error_line, line_indicates_live, MirrorConfig, QualityPreset,
+        build_scrcpy_args, extract_error_line, extract_fps_line, format_recording_filename,
+        line_indicates_live, CustomQualityConfig, MirrorConfig, QualityPreset,
     };
+
+    fn base_config() -> MirrorConfig {
+        MirrorConfig {
+            serial: Some("DEV00123456".to_string()),
+            wifi_host: None,
+            wifi_port: None,
+            quality: QualityPreset::Balanced,
+            custom_quality: None,
+            turn_screen_off: false,
+            stay_awake: false,
+            audio_enabled: true,
+            record_enabled: false,
+            record_dir: None,
+            record_path: None,
+        }
+    }
 
     #[test]
     fn builds_usb_saver_args_with_screen_off_and_audio_enabled() {
         let config = MirrorConfig {
-            serial: Some("DEV00123456".to_string()),
-            wifi_host: None,
-            wifi_port: None,
             quality: QualityPreset::Saver,
             turn_screen_off: true,
-            stay_awake: false,
-            audio_enabled: true,
-            record_path: None,
+            ..base_config()
         };
 
         let args = build_scrcpy_args(&config).expect("valid USB config");
@@ -765,6 +1132,7 @@ mod tests {
                 "--video-bit-rate=2M",
                 "--max-fps=30",
                 "--turn-screen-off",
+                "--print-fps",
                 "--pause-on-exit=false",
                 "--no-terminal-title",
             ]
@@ -775,13 +1143,11 @@ mod tests {
     fn builds_balanced_args_with_audio_disabled_and_stay_awake() {
         let config = MirrorConfig {
             serial: Some("DEV00998877".to_string()),
-            wifi_host: None,
-            wifi_port: None,
             quality: QualityPreset::Balanced,
-            turn_screen_off: false,
             stay_awake: true,
             audio_enabled: false,
             record_path: Some("   ".to_string()),
+            ..base_config()
         };
 
         let args = build_scrcpy_args(&config).expect("valid balanced config");
@@ -794,6 +1160,7 @@ mod tests {
                 "--max-fps=60",
                 "--stay-awake",
                 "--no-audio",
+                "--print-fps",
                 "--pause-on-exit=false",
                 "--no-terminal-title",
             ]
@@ -810,7 +1177,9 @@ mod tests {
             turn_screen_off: true,
             stay_awake: true,
             audio_enabled: true,
-            record_path: Some("recordings/session-demo.mp4".to_string()),
+            record_enabled: true,
+            record_path: Some("recordings/mirandro-20261215-120000.mkv".to_string()),
+            ..base_config()
         };
 
         let args = build_scrcpy_args(&config).expect("valid Wi-Fi config");
@@ -823,11 +1192,100 @@ mod tests {
                 "--max-fps=60",
                 "--turn-screen-off",
                 "--stay-awake",
-                "--record=recordings/session-demo.mp4",
+                "--record=recordings/mirandro-20261215-120000.mkv",
+                "--print-fps",
                 "--pause-on-exit=false",
                 "--no-terminal-title",
             ]
         );
+    }
+
+    #[test]
+    fn builds_custom_quality_preset_args_and_normalizes_bitrate() {
+        let config = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(1440),
+                video_bit_rate: Some("8m".to_string()),
+                max_fps: Some(90),
+            }),
+            ..base_config()
+        };
+
+        let args = build_scrcpy_args(&config).expect("valid custom config");
+        assert_eq!(
+            args,
+            vec![
+                "--serial=DEV00123456",
+                "--max-size=1440",
+                "--video-bit-rate=8M",
+                "--max-fps=90",
+                "--print-fps",
+                "--pause-on-exit=false",
+                "--no-terminal-title",
+            ]
+        );
+
+        let native_size_config = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(0),
+                video_bit_rate: Some("4500k".to_string()),
+                max_fps: Some(120),
+            }),
+            ..base_config()
+        };
+        let native_args = build_scrcpy_args(&native_size_config).expect("valid native custom");
+        assert_eq!(native_args[1], "--max-size=0");
+        assert_eq!(native_args[2], "--video-bit-rate=4500K");
+        assert_eq!(native_args[3], "--max-fps=120");
+    }
+
+    #[test]
+    fn rejects_invalid_custom_quality_parameters() {
+        let low_size = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(120),
+                video_bit_rate: Some("4M".to_string()),
+                max_fps: Some(60),
+            }),
+            ..base_config()
+        };
+        assert!(build_scrcpy_args(&low_size).is_err());
+
+        let bad_bitrate = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(1080),
+                video_bit_rate: Some("4G".to_string()),
+                max_fps: Some(60),
+            }),
+            ..base_config()
+        };
+        assert!(build_scrcpy_args(&bad_bitrate).is_err());
+
+        let zero_bitrate = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(1080),
+                video_bit_rate: Some("0M".to_string()),
+                max_fps: Some(60),
+            }),
+            ..base_config()
+        };
+        assert!(build_scrcpy_args(&zero_bitrate).is_err());
+
+        let bad_fps = MirrorConfig {
+            quality: QualityPreset::Custom,
+            custom_quality: Some(CustomQualityConfig {
+                max_size: Some(1080),
+                video_bit_rate: Some("4M".to_string()),
+                max_fps: Some(0),
+            }),
+            ..base_config()
+        };
+        assert!(build_scrcpy_args(&bad_fps).is_err());
     }
 
     #[test]
@@ -836,11 +1294,7 @@ mod tests {
             serial: None,
             wifi_host: Some("fd00::42".to_string()),
             wifi_port: Some(5555),
-            quality: QualityPreset::Balanced,
-            turn_screen_off: false,
-            stay_awake: false,
-            audio_enabled: true,
-            record_path: None,
+            ..base_config()
         };
 
         let args = build_scrcpy_args(&config).expect("valid IPv6 config");
@@ -851,13 +1305,7 @@ mod tests {
     fn rejects_missing_or_unsafe_targets_and_record_paths() {
         let empty_target = MirrorConfig {
             serial: None,
-            wifi_host: None,
-            wifi_port: None,
-            quality: QualityPreset::Balanced,
-            turn_screen_off: false,
-            stay_awake: false,
-            audio_enabled: true,
-            record_path: None,
+            ..base_config()
         };
         assert!(build_scrcpy_args(&empty_target).is_err());
 
@@ -876,20 +1324,40 @@ mod tests {
 
         let invalid_record = MirrorConfig {
             serial: Some("DEV00123456".to_string()),
-            record_path: Some("capture\nmalicious.mp4".to_string()),
+            record_path: Some("capture\nmalicious.mkv".to_string()),
             ..empty_target
         };
         assert!(build_scrcpy_args(&invalid_record).is_err());
     }
 
     #[test]
-    fn detects_scrcpy_live_and_error_log_lines() {
+    fn formats_timestamped_mkv_recording_filenames() {
+        assert_eq!(
+            format_recording_filename(0),
+            "mirandro-19700101-000000.mkv"
+        );
+        // 2026-12-15 12:34:56 UTC
+        assert_eq!(
+            format_recording_filename(1_797_338_096),
+            "mirandro-20261215-123456.mkv"
+        );
+    }
+
+    #[test]
+    fn detects_scrcpy_live_fps_and_error_log_lines() {
         assert!(line_indicates_live("INFO: Renderer: metal"));
         assert!(line_indicates_live("INFO: Texture: 1080x2400"));
         assert!(line_indicates_live(
             "[server] INFO: Device: [Demo] Demo Phone (Android 14)"
         ));
         assert!(!line_indicates_live("INFO: ADB device found:"));
+
+        assert_eq!(
+            extract_fps_line("INFO: 60 fps (+0 frames skipped)"),
+            Some(60)
+        );
+        assert_eq!(extract_fps_line("INFO: [fps] 59.6 fps"), Some(60));
+        assert_eq!(extract_fps_line("INFO: Renderer: metal"), None);
 
         assert_eq!(
             extract_error_line("ERROR: Could not find any ADB device").as_deref(),

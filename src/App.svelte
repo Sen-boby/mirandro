@@ -2,29 +2,31 @@
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import TopBar from './lib/components/TopBar.svelte';
+  import TelemetryStrip from './lib/components/TelemetryStrip.svelte';
+  import TabNav from './lib/components/TabNav.svelte';
+  import ControlTab from './lib/components/ControlTab.svelte';
+  import AdvancedTab from './lib/components/AdvancedTab.svelte';
+  import PlaceholderTab from './lib/components/PlaceholderTab.svelte';
   import type {
     AdbActionResult,
     AdbDevice,
+    CustomQualityConfig,
     DependencyStatus,
     MirrorConfig,
     QualityPreset,
     SessionSnapshot,
+    TabId,
     TcpProbeResult,
+    TelemetrySnapshot,
+    WifiNotice,
   } from './lib/types';
 
   const SESSION_EVENT = 'mirandro://session-state';
+  const TELEMETRY_EVENT = 'mirandro://telemetry';
 
-  interface PresetOption {
-    id: QualityPreset;
-    label: string;
-    detail: string;
-  }
-
-  const QUALITY_PRESETS: PresetOption[] = [
-    { id: 'saver', label: 'Saver', detail: '960p · 2M · 30fps' },
-    { id: 'balanced', label: 'Balanced', detail: '1080p · 3M · 60fps' },
-    { id: 'sharp', label: 'Sharp', detail: '1600p · 6M · 60fps' },
-  ];
+  // Navigation
+  let activeTab = $state<TabId>('control');
 
   // Dependencies
   let deps = $state<DependencyStatus | null>(null);
@@ -42,17 +44,19 @@
   let wifiHost = $state('');
   let wifiPort = $state('5555');
   let wifiBusy = $state<'probe' | 'connect' | 'tcpip' | null>(null);
-  let wifiNotice = $state<{
-    tone: 'success' | 'warning' | 'error';
-    text: string;
-    meta?: string;
-  } | null>(null);
+  let wifiNotice = $state<WifiNotice | null>(null);
 
-  // Mirror options
+  // Mirror & Recording options
   let quality = $state<QualityPreset>('balanced');
+  let customMaxSize = $state('1280');
+  let customBitRate = $state('4M');
+  let customMaxFps = $state('60');
   let turnScreenOff = $state(false);
   let stayAwake = $state(true);
   let audioEnabled = $state(true);
+  let recordEnabled = $state(false);
+  let defaultRecordDir = $state<string | null>(null);
+  let customRecordDir = $state('');
 
   // Session state
   let session = $state<SessionSnapshot>({
@@ -62,9 +66,23 @@
     pid: null,
     message: null,
     exit_code: null,
+    recording_path: null,
+    is_recording: false,
   });
   let sessionBusy = $state(false);
   let sessionActionError = $state<string | null>(null);
+
+  // Live telemetry state
+  let telemetry = $state<TelemetrySnapshot>({
+    target: null,
+    active: false,
+    is_wifi: false,
+    battery: null,
+    ping_ms: null,
+    fps: null,
+    updated_at_ms: null,
+    error: null,
+  });
 
   let depsReady = $derived(Boolean(deps?.scrcpy_found && deps?.adb_found));
   let missingDeps = $derived(Boolean(deps && (!deps.scrcpy_found || !deps.adb_found)));
@@ -92,6 +110,66 @@
     return num;
   });
 
+  let parsedCustomQuality = $derived.by((): {
+    config: CustomQualityConfig | null;
+    error: string | null;
+  } => {
+    if (quality !== 'custom') {
+      return { config: null, error: null };
+    }
+
+    const sizeTrimmed = customMaxSize.trim();
+    let maxSize: number | null = null;
+    if (sizeTrimmed.length > 0) {
+      if (!/^\d+$/.test(sizeTrimmed)) {
+        return { config: null, error: 'Max resolution must be a number (0 for native, or 240–4320).' };
+      }
+      const parsed = Number.parseInt(sizeTrimmed, 10);
+      if (parsed !== 0 && (parsed < 240 || parsed > 4320)) {
+        return { config: null, error: 'Max resolution must be 0 (native) or between 240 and 4320.' };
+      }
+      maxSize = parsed;
+    }
+
+    const rateTrimmed = customBitRate.trim();
+    let videoBitRate: string | null = null;
+    if (rateTrimmed.length > 0) {
+      if (!/^\d+[kKmM]?$/.test(rateTrimmed)) {
+        return {
+          config: null,
+          error: 'Bitrate must be a positive number with optional K or M suffix (e.g. 4M, 8000K).',
+        };
+      }
+      const numericPart = Number.parseInt(rateTrimmed.replace(/[kKmM]$/, ''), 10);
+      if (!Number.isFinite(numericPart) || numericPart <= 0) {
+        return { config: null, error: 'Video bitrate must be greater than zero.' };
+      }
+      videoBitRate = rateTrimmed.toUpperCase();
+    }
+
+    const fpsTrimmed = customMaxFps.trim();
+    let maxFps: number | null = null;
+    if (fpsTrimmed.length > 0) {
+      if (!/^\d+$/.test(fpsTrimmed)) {
+        return { config: null, error: 'Max FPS must be a whole number between 1 and 240.' };
+      }
+      const parsed = Number.parseInt(fpsTrimmed, 10);
+      if (parsed < 1 || parsed > 240) {
+        return { config: null, error: 'Max FPS must be between 1 and 240.' };
+      }
+      maxFps = parsed;
+    }
+
+    return {
+      config: {
+        max_size: maxSize,
+        video_bit_rate: videoBitRate,
+        max_fps: maxFps,
+      },
+      error: null,
+    };
+  });
+
   let isSessionActive = $derived(
     session.status === 'connecting' || session.status === 'live'
   );
@@ -115,16 +193,22 @@
     return null;
   });
 
+  let effectiveRecordDir = $derived.by(() => {
+    const custom = customRecordDir.trim();
+    return custom.length > 0 ? custom : defaultRecordDir;
+  });
+
   let canStartMirror = $derived(
     depsReady &&
       !isSessionActive &&
       !sessionBusy &&
+      parsedCustomQuality.error === null &&
       ((selectedDevice !== null && selectedDevice.state === 'device') ||
         (selectedDevice === null && hasDirectWifiTarget))
   );
 
-  function formatOsName(os: string | undefined): string {
-    switch (os) {
+  let osName = $derived.by(() => {
+    switch (deps?.os) {
       case 'macos':
         return 'macOS';
       case 'windows':
@@ -132,12 +216,12 @@
       case 'linux':
         return 'Linux';
       default:
-        return os ? os : 'Detecting...';
+        return deps?.os ? deps.os : 'Detecting...';
     }
-  }
+  });
 
-  function installHint(os: string | undefined): string {
-    switch (os) {
+  let currentInstallHint = $derived.by(() => {
+    switch (deps?.os) {
       case 'macos':
         return 'brew install scrcpy';
       case 'windows':
@@ -147,7 +231,7 @@
       default:
         return 'Install scrcpy and Android Platform Tools (adb) and add them to PATH.';
     }
-  }
+  });
 
   function formatError(err: unknown): string {
     if (err instanceof Error && err.message) {
@@ -164,64 +248,28 @@
     });
   }
 
-  function deviceStateBadge(state: string): { label: string; classes: string } {
-    switch (state) {
-      case 'device':
-        return {
-          label: 'Ready',
-          classes: 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300',
-        };
-      case 'unauthorized':
-      case 'authorizing':
-        return {
-          label: 'Authorize on phone',
-          classes: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
-        };
-      case 'offline':
-        return {
-          label: 'Offline',
-          classes: 'border-rose-500/25 bg-rose-500/10 text-rose-300',
-        };
-      default:
-        return {
-          label: state,
-          classes: 'border-amber-500/25 bg-amber-500/10 text-amber-300',
-        };
-    }
-  }
+  // Sync telemetry polling target whenever selected ready device changes.
+  $effect(() => {
+    const readySerial =
+      selectedDevice && selectedDevice.state === 'device' ? selectedDevice.serial : null;
+    const adbReady = Boolean(deps?.adb_found);
 
-  function sessionBadge(status: SessionSnapshot['status']): {
-    label: string;
-    dot: string;
-    pill: string;
-  } {
-    switch (status) {
-      case 'live':
-        return {
-          label: 'Live',
-          dot: 'bg-emerald-400',
-          pill: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
-        };
-      case 'connecting':
-        return {
-          label: 'Connecting',
-          dot: 'bg-amber-400 animate-pulse motion-reduce:animate-none',
-          pill: 'border-amber-500/30 bg-amber-500/15 text-amber-300',
-        };
-      case 'error':
-        return {
-          label: 'Error',
-          dot: 'bg-rose-400',
-          pill: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
-        };
-      default:
-        return {
-          label: 'Idle',
-          dot: 'bg-zinc-400',
-          pill: 'border-white/[0.08] bg-surface-card text-zinc-300',
-        };
+    if (!adbReady) {
+      return;
     }
-  }
+
+    void invoke<TelemetrySnapshot>('set_telemetry_target', {
+      serial: readySerial,
+      wifiHost: null,
+      wifiPort: null,
+    })
+      .then((snap) => {
+        telemetry = snap;
+      })
+      .catch(() => {
+        // Ignore when running outside Tauri webview.
+      });
+  });
 
   async function refreshDependencies() {
     depsLoading = true;
@@ -380,14 +428,18 @@
       return;
     }
 
+    const customDirTrimmed = customRecordDir.trim();
     const config: MirrorConfig = {
       serial: selectedDevice ? selectedDevice.serial : null,
       wifi_host: selectedDevice ? null : wifiHost.trim() || null,
       wifi_port: selectedDevice ? null : parsedWifiPort,
       quality,
+      custom_quality: quality === 'custom' ? parsedCustomQuality.config : null,
       turn_screen_off: turnScreenOff,
       stay_awake: stayAwake,
       audio_enabled: audioEnabled,
+      record_enabled: recordEnabled,
+      record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
     };
 
@@ -423,19 +475,33 @@
   }
 
   onMount(() => {
-    let unlisten: UnlistenFn | null = null;
+    let unlistenSession: UnlistenFn | null = null;
+    let unlistenTelemetry: UnlistenFn | null = null;
     let disposed = false;
 
     void (async () => {
       try {
-        const stopListening = await listen<SessionSnapshot>(SESSION_EVENT, (event) => {
+        const stopSession = await listen<SessionSnapshot>(SESSION_EVENT, (event) => {
           session = event.payload;
           sessionActionError = null;
         });
         if (disposed) {
-          stopListening();
+          stopSession();
         } else {
-          unlisten = stopListening;
+          unlistenSession = stopSession;
+        }
+      } catch {
+        // Ignore when running preview outside Tauri webview.
+      }
+
+      try {
+        const stopTelemetry = await listen<TelemetrySnapshot>(TELEMETRY_EVENT, (event) => {
+          telemetry = event.payload;
+        });
+        if (disposed) {
+          stopTelemetry();
+        } else {
+          unlistenTelemetry = stopTelemetry;
         }
       } catch {
         // Ignore when running preview outside Tauri webview.
@@ -444,7 +510,19 @@
       try {
         session = await invoke<SessionSnapshot>('get_session_status');
       } catch {
-        // Handled by dependency error state below if backend is unavailable.
+        // Handled by dependency error state if backend is unavailable.
+      }
+
+      try {
+        telemetry = await invoke<TelemetrySnapshot>('get_telemetry');
+      } catch {
+        // Ignore outside Tauri runtime.
+      }
+
+      try {
+        defaultRecordDir = await invoke<string>('get_default_recordings_dir');
+      } catch {
+        // Ignore outside Tauri runtime.
       }
 
       await refreshAll();
@@ -452,513 +530,194 @@
 
     return () => {
       disposed = true;
-      unlisten?.();
+      unlistenSession?.();
+      unlistenTelemetry?.();
     };
   });
-
-  let activeSessionBadge = $derived(sessionBadge(session.status));
 </script>
 
 <main class="min-h-full bg-surface-base text-zinc-100">
-  <div class="mx-auto flex max-w-3xl flex-col gap-5 px-6 py-6">
-    <!-- Header -->
-    <header class="flex items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-      <div class="flex items-center gap-3">
-        <div>
-          <div class="flex items-center gap-2">
-            <h1 class="text-lg font-semibold tracking-tight text-zinc-50">Mirandro</h1>
-            <span
-              class="rounded-md border border-white/[0.08] bg-surface-card px-1.5 py-0.5 text-[11px] font-medium text-zinc-300 tabular-nums"
-            >
-              v2.0
-            </span>
-          </div>
-          <p class="text-xs text-zinc-400">Cross-platform Android mirroring engine</p>
-        </div>
-      </div>
+  <div class="mx-auto flex max-w-3xl flex-col gap-3.5 px-5 py-4">
+    <!-- Top Device & Status Bar -->
+    <TopBar
+      {devices}
+      {selectedSerial}
+      {devicesLoading}
+      adbFound={Boolean(deps?.adb_found)}
+      {session}
+      {osName}
+      onSelectSerial={(serial) => {
+        selectedSerial = serial;
+      }}
+      onRefreshDevices={() => refreshDevices()}
+    />
 
-      <div class="flex items-center gap-2">
-        <span
-          class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium {activeSessionBadge.pill}"
-          role="status"
-          aria-live="polite"
-        >
-          <span class="h-1.5 w-1.5 rounded-full {activeSessionBadge.dot}"></span>
-          {activeSessionBadge.label}
+    <!-- Live Telemetry Strip -->
+    <TelemetryStrip {session} {telemetry} />
+
+    <!-- Missing Dependency Alert (always visible regardless of active tab) -->
+    {#if missingDeps}
+      <div
+        class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-amber-200"
+        role="alert"
+      >
+        <span>
+          Missing external tool ({!deps?.scrcpy_found && !deps?.adb_found
+            ? 'scrcpy & adb'
+            : !deps?.scrcpy_found
+              ? 'scrcpy'
+              : 'adb'}):
+          <code class="ml-1 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
+            {currentInstallHint}
+          </code>
         </span>
-
-        <span
-          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-surface-elevated px-2.5 py-1 text-xs font-medium text-zinc-300"
-          aria-label="Detected operating system"
-        >
-          {formatOsName(deps?.os)}
-        </span>
-      </div>
-    </header>
-
-    <!-- Compact Dependency Strip -->
-    <section
-      class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-      aria-label="System dependencies"
-    >
-      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5">
-        <div class="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs">
-          <div class="flex items-center gap-2">
-            <span
-              class="h-1.5 w-1.5 rounded-full {depsLoading && !deps
-                ? 'bg-zinc-500'
-                : deps?.scrcpy_found
-                  ? 'bg-emerald-400'
-                  : 'bg-rose-400'}"
-            ></span>
-            <span class="font-mono font-medium text-zinc-200">scrcpy</span>
-            <span class="font-mono text-zinc-400 tabular-nums">
-              {#if depsLoading && !deps}
-                checking...
-              {:else if deps?.scrcpy_found}
-                {deps.scrcpy_version ?? 'found'}
-              {:else}
-                missing
-              {/if}
-            </span>
-          </div>
-
-          <div class="flex items-center gap-2">
-            <span
-              class="h-1.5 w-1.5 rounded-full {depsLoading && !deps
-                ? 'bg-zinc-500'
-                : deps?.adb_found
-                  ? 'bg-emerald-400'
-                  : 'bg-rose-400'}"
-            ></span>
-            <span class="font-mono font-medium text-zinc-200">adb</span>
-            <span class="font-mono text-zinc-400 tabular-nums">
-              {#if depsLoading && !deps}
-                checking...
-              {:else if deps?.adb_found}
-                {deps.adb_version ?? 'found'}
-              {:else}
-                missing
-              {/if}
-            </span>
-          </div>
-        </div>
-
         <button
           type="button"
           onclick={refreshAll}
           disabled={depsLoading}
-          aria-label="Recheck system dependencies"
-          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          class="rounded-md border border-amber-400/30 bg-surface-base/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-surface-base"
         >
           {depsLoading ? 'Checking...' : 'Recheck'}
         </button>
       </div>
-
-      {#if depsError}
-        <div
-          class="border-t border-white/[0.08] bg-rose-500/10 px-4 py-2 text-xs text-rose-200"
-          role="alert"
-        >
-          {depsError}
-        </div>
-      {:else if missingDeps}
-        <div class="border-t border-white/[0.08] bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
-          Install missing tools and click Recheck:
-          <code class="ml-1.5 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
-            {installHint(deps?.os)}
-          </code>
-        </div>
-      {/if}
-    </section>
-
-    <!-- Device Discovery & Wi-Fi Connection -->
-    <section
-      class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-      aria-labelledby="devices-heading"
-    >
-      <div class="flex items-center justify-between gap-4 border-b border-white/[0.08] px-4 py-3">
-        <div class="flex items-center gap-2">
-          <h2 id="devices-heading" class="text-sm font-medium text-zinc-100">Devices</h2>
-          <span
-            class="rounded-md border border-white/[0.08] bg-surface-card px-2 py-0.5 text-[11px] font-medium text-zinc-400 tabular-nums"
-          >
-            {devices.length}
-          </span>
-        </div>
-
-        <button
-          type="button"
-          onclick={() => refreshDevices()}
-          disabled={devicesLoading || !deps?.adb_found}
-          aria-label="Refresh ADB devices"
-          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <svg
-            class="h-3.5 w-3.5 {devicesLoading ? 'animate-spin motion-reduce:animate-none' : ''}"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            aria-hidden="true"
-          >
-            <path
-              stroke-linecap="round"
-              stroke-linejoin="round"
-              d="M4 4v5h5M20 20v-5h-5M5.64 18.36A9 9 0 0 0 19.5 14.5M18.36 5.64A9 9 0 0 0 4.5 9.5"
-            />
-          </svg>
-          <span>{devicesLoading ? 'Scanning...' : 'Refresh'}</span>
-        </button>
-      </div>
-
-      <div class="p-4">
-        {#if devicesError}
-          <div
-            class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
-            role="alert"
-          >
-            {devicesError}
-          </div>
-        {:else if devices.length === 0}
-          <div
-            class="rounded-md border border-dashed border-white/[0.1] bg-surface-card/40 px-4 py-4 text-center text-xs text-zinc-400"
-          >
-            {#if devicesLoading}
-              Scanning ADB devices...
-            {:else}
-              No ADB devices found. Plug in an Android phone over USB or connect over Wi-Fi below.
-            {/if}
-          </div>
-        {:else}
-          <div class="flex flex-col gap-2" role="radiogroup" aria-label="Detected ADB devices">
-            {#each devices as device (device.serial)}
-              {@const isSelected = selectedSerial === device.serial}
-              {@const badge = deviceStateBadge(device.state)}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                disabled={isSessionActive}
-                onclick={() => {
-                  selectedSerial = isSelected ? null : device.serial;
-                }}
-                class="flex w-full items-center justify-between gap-3 rounded-md border px-3.5 py-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {isSelected
-                  ? 'border-emerald-500/45 bg-emerald-500/[0.08]'
-                  : 'border-white/[0.08] bg-surface-card hover:bg-surface-hover'}"
-              >
-                <div class="flex min-w-0 items-center gap-3">
-                  <span
-                    class="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border {isSelected
-                      ? 'border-emerald-400 bg-emerald-400/20'
-                      : 'border-zinc-600'}"
-                    aria-hidden="true"
-                  >
-                    {#if isSelected}
-                      <span class="h-1.5 w-1.5 rounded-full bg-emerald-400"></span>
-                    {/if}
-                  </span>
-
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-2">
-                      <span class="truncate text-sm font-medium text-zinc-100">
-                        {device.model ?? device.serial}
-                      </span>
-                      <span
-                        class="rounded border border-white/[0.1] bg-surface-base px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-zinc-300"
-                      >
-                        {device.transport === 'usb' ? 'USB' : 'Wi-Fi'}
-                      </span>
-                    </div>
-                    <p class="truncate font-mono text-xs text-zinc-400 tabular-nums">
-                      {device.serial}
-                    </p>
-                  </div>
-                </div>
-
-                <span
-                  class="shrink-0 rounded-md border px-2 py-0.5 text-[11px] font-medium {badge.classes}"
-                >
-                  {badge.label}
-                </span>
-              </button>
-            {/each}
-          </div>
-        {/if}
-      </div>
-
-      <!-- Wi-Fi / TCP/IP Controls -->
-      <div class="border-t border-white/[0.08] bg-surface-card/40 px-4 py-3.5">
-        <div class="mb-2.5 flex items-center justify-between gap-2">
-          <span class="text-xs font-medium text-zinc-300">Wi-Fi &amp; TCP/IP Connection</span>
-          {#if readyUsbDevice}
-            <span class="text-[11px] text-zinc-500">
-              USB ready: <span class="font-mono text-zinc-400">{readyUsbDevice.model ?? readyUsbDevice.serial}</span>
-            </span>
-          {/if}
-        </div>
-
-        <div class="flex flex-wrap items-center gap-2">
-          <input
-            type="text"
-            bind:value={wifiHost}
-            placeholder="Device IP or hostname"
-            autocomplete="off"
-            spellcheck="false"
-            aria-label="Wi-Fi host"
-            class="min-w-[180px] flex-1 rounded-md border border-white/[0.1] bg-surface-base px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40"
-          />
-
-          <input
-            type="text"
-            inputmode="numeric"
-            maxlength={5}
-            bind:value={wifiPort}
-            placeholder="5555"
-            aria-label="Wi-Fi port"
-            class="w-20 rounded-md border border-white/[0.1] bg-surface-base px-2.5 py-1.5 font-mono text-xs text-zinc-100 tabular-nums placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40"
-          />
-
-          <button
-            type="button"
-            onclick={handleProbeTcp}
-            disabled={wifiBusy !== null || !wifiHost.trim() || parsedWifiPort === null}
-            class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {wifiBusy === 'probe' ? 'Probing...' : 'Probe'}
-          </button>
-
-          <button
-            type="button"
-            onclick={handleConnectWifi}
-            disabled={wifiBusy !== null || !deps?.adb_found || !wifiHost.trim() || parsedWifiPort === null}
-            class="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {wifiBusy === 'connect' ? 'Connecting...' : 'Connect Wi-Fi'}
-          </button>
-
-          <button
-            type="button"
-            onclick={handleEnableTcpip}
-            disabled={wifiBusy !== null || !deps?.adb_found || !readyUsbDevice || parsedWifiPort === null}
-            title={readyUsbDevice
-              ? `Enable ADB over TCP/IP on ${readyUsbDevice.serial}`
-              : 'Connect an authorized USB device first'}
-            class="rounded-md border border-white/[0.1] bg-surface-card px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {wifiBusy === 'tcpip' ? 'Enabling...' : 'Enable TCP/IP'}
-          </button>
-        </div>
-
-        {#if wifiNotice}
-          <div
-            class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {wifiNotice.tone ===
-            'success'
-              ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
-              : wifiNotice.tone === 'warning'
-                ? 'border-amber-500/25 bg-amber-500/10 text-amber-200'
-                : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
-            role={wifiNotice.tone === 'error' ? 'alert' : 'status'}
-          >
-            <span>{wifiNotice.text}</span>
-            {#if wifiNotice.meta}
-              <span class="font-mono text-[11px] opacity-80 tabular-nums">{wifiNotice.meta}</span>
-            {/if}
-          </div>
-        {/if}
-      </div>
-    </section>
-
-    <!-- Mirror Settings & Primary Control -->
-    <section
-      class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-      aria-labelledby="mirror-heading"
-    >
-      <div class="border-b border-white/[0.08] px-4 py-3">
-        <h2 id="mirror-heading" class="text-sm font-medium text-zinc-100">Mirror Controls</h2>
-      </div>
-
-      <div class="flex flex-col gap-5 p-4">
-        <!-- Quality Preset -->
-        <div class="space-y-2">
-          <span class="block text-xs font-medium text-zinc-300">Quality Preset</span>
-          <div
-            class="grid grid-cols-3 gap-2"
-            role="radiogroup"
-            aria-label="Quality preset"
-          >
-            {#each QUALITY_PRESETS as option (option.id)}
-              {@const active = quality === option.id}
-              <button
-                type="button"
-                role="radio"
-                aria-checked={active}
-                disabled={isSessionActive}
-                onclick={() => {
-                  quality = option.id;
-                }}
-                class="flex flex-col items-start rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {active
-                  ? 'border-emerald-500/45 bg-emerald-500/[0.1] text-zinc-50'
-                  : 'border-white/[0.08] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
-              >
-                <span class="text-xs font-medium">{option.label}</span>
-                <span class="mt-0.5 font-mono text-[11px] text-zinc-400 tabular-nums">
-                  {option.detail}
-                </span>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <!-- Core Toggles -->
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={turnScreenOff}
-            disabled={isSessionActive}
-            onclick={() => {
-              turnScreenOff = !turnScreenOff;
-            }}
-            class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <div>
-              <span class="block text-xs font-medium text-zinc-100">Turn screen off</span>
-              <span class="block text-[11px] text-zinc-500">Dim device display</span>
-            </div>
-            <span
-              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {turnScreenOff
-                ? 'border-emerald-400/50 bg-emerald-500/30'
-                : 'border-white/[0.12] bg-surface-base'}"
-              aria-hidden="true"
-            >
-              <span
-                class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {turnScreenOff
-                  ? 'translate-x-4 bg-emerald-300'
-                  : 'translate-x-0.5 bg-zinc-400'}"
-              ></span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={stayAwake}
-            disabled={isSessionActive}
-            onclick={() => {
-              stayAwake = !stayAwake;
-            }}
-            class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <div>
-              <span class="block text-xs font-medium text-zinc-100">Stay awake</span>
-              <span class="block text-[11px] text-zinc-500">Keep awake plugged in</span>
-            </div>
-            <span
-              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {stayAwake
-                ? 'border-emerald-400/50 bg-emerald-500/30'
-                : 'border-white/[0.12] bg-surface-base'}"
-              aria-hidden="true"
-            >
-              <span
-                class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {stayAwake
-                  ? 'translate-x-4 bg-emerald-300'
-                  : 'translate-x-0.5 bg-zinc-400'}"
-              ></span>
-            </span>
-          </button>
-
-          <button
-            type="button"
-            role="switch"
-            aria-checked={audioEnabled}
-            disabled={isSessionActive}
-            onclick={() => {
-              audioEnabled = !audioEnabled;
-            }}
-            class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            <div>
-              <span class="block text-xs font-medium text-zinc-100">Audio</span>
-              <span class="block text-[11px] text-zinc-500">Forward phone audio</span>
-            </div>
-            <span
-              class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {audioEnabled
-                ? 'border-emerald-400/50 bg-emerald-500/30'
-                : 'border-white/[0.12] bg-surface-base'}"
-              aria-hidden="true"
-            >
-              <span
-                class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {audioEnabled
-                  ? 'translate-x-4 bg-emerald-300'
-                  : 'translate-x-0.5 bg-zinc-400'}"
-              ></span>
-            </span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Primary Action Bar -->
+    {:else if depsError}
       <div
-        class="flex flex-wrap items-center justify-between gap-4 border-t border-white/[0.08] bg-surface-card/50 px-4 py-3.5"
+        class="rounded-lg border border-rose-500/30 bg-rose-500/10 px-3.5 py-2 text-xs text-rose-200"
+        role="alert"
       >
-        <div class="min-w-0 flex-1 space-y-0.5">
-          {#if sessionActionError}
-            <p class="text-xs text-rose-300" role="alert">{sessionActionError}</p>
-          {:else if session.status === 'error'}
-            <p class="text-xs text-rose-300" role="alert">
-              {session.message ?? 'Mirror session failed.'}
-            </p>
-          {:else if isSessionActive}
-            <p class="truncate text-xs text-zinc-200">
-              {session.message ?? 'Mirroring active.'}
-              {#if session.target}
-                <span class="ml-1.5 font-mono text-zinc-400 tabular-nums">{session.target}</span>
-              {/if}
-              {#if session.pid}
-                <span class="ml-1.5 font-mono text-[11px] text-zinc-500 tabular-nums">
-                  PID {session.pid}
-                </span>
-              {/if}
-            </p>
-          {:else if effectiveTargetLabel}
-            <p class="truncate text-xs text-zinc-400">
-              Target:
-              <span class="ml-1 font-mono text-zinc-200 tabular-nums">{effectiveTargetLabel}</span>
-            </p>
-          {:else}
-            <p class="text-xs text-zinc-500">
-              Select a ready device or enter a Wi-Fi host to start mirroring.
-            </p>
-          {/if}
-        </div>
-
-        {#if isSessionActive}
-          <button
-            type="button"
-            onclick={handleStopMirror}
-            disabled={sessionBusy}
-            class="inline-flex items-center gap-2 rounded-md border border-rose-500/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-rose-100 transition-colors hover:bg-rose-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <span class="h-2 w-2 rounded-sm bg-rose-300"></span>
-            <span>{sessionBusy ? 'Stopping...' : 'Stop'}</span>
-          </button>
-        {:else}
-          <button
-            type="button"
-            onclick={handleStartMirror}
-            disabled={!canStartMirror}
-            class="inline-flex items-center gap-2 rounded-md border border-emerald-400/40 bg-emerald-500/20 px-4 py-2 text-xs font-semibold text-emerald-100 transition-colors hover:bg-emerald-500/30 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-45"
-          >
-            <span class="h-2 w-2 rounded-full bg-emerald-300"></span>
-            <span>{sessionBusy ? 'Starting...' : 'Start Mirror'}</span>
-          </button>
-        {/if}
+        {depsError}
       </div>
-    </section>
+    {/if}
 
-    <footer class="flex items-center justify-between text-xs text-zinc-500">
-      <span>Phase 1 &middot; Cross-Platform Core Engine</span>
+    <!-- Tab Navigation -->
+    <TabNav
+      {activeTab}
+      {missingDeps}
+      onSelectTab={(tab) => {
+        activeTab = tab;
+      }}
+    />
+
+    <!-- Active Tab Panel -->
+    {#if activeTab === 'control'}
+      <ControlTab
+        {devices}
+        {devicesLoading}
+        {devicesError}
+        {selectedSerial}
+        adbFound={Boolean(deps?.adb_found)}
+        {quality}
+        {customMaxSize}
+        {customBitRate}
+        {customMaxFps}
+        customValidationError={parsedCustomQuality.error}
+        {turnScreenOff}
+        {stayAwake}
+        {audioEnabled}
+        {recordEnabled}
+        {effectiveRecordDir}
+        {session}
+        {sessionBusy}
+        {sessionActionError}
+        {effectiveTargetLabel}
+        {canStartMirror}
+        onRefreshDevices={() => refreshDevices()}
+        onSelectSerial={(serial) => {
+          selectedSerial = serial;
+        }}
+        onSelectQuality={(preset) => {
+          quality = preset;
+        }}
+        onChangeCustomMaxSize={(val) => {
+          customMaxSize = val;
+        }}
+        onChangeCustomBitRate={(val) => {
+          customBitRate = val;
+        }}
+        onChangeCustomMaxFps={(val) => {
+          customMaxFps = val;
+        }}
+        onToggleTurnScreenOff={() => {
+          turnScreenOff = !turnScreenOff;
+        }}
+        onToggleStayAwake={() => {
+          stayAwake = !stayAwake;
+        }}
+        onToggleAudio={() => {
+          audioEnabled = !audioEnabled;
+        }}
+        onToggleRecord={() => {
+          recordEnabled = !recordEnabled;
+        }}
+        onStartMirror={handleStartMirror}
+        onStopMirror={handleStopMirror}
+        onOpenAdvanced={() => {
+          activeTab = 'advanced';
+        }}
+      />
+    {:else if activeTab === 'apps'}
+      <PlaceholderTab
+        tabId="apps"
+        title="App Manager"
+        description="Inspect installed Android packages, launch apps directly on your device, and install APKs over ADB."
+        highlights={[
+          'Searchable user & system package list',
+          'One-click app launch & APK sideload',
+          'Force-stop & cache cleanup for user apps',
+          'Protected safety guardrails for critical packages',
+        ]}
+        footnote="Safety policy: com.tailscale.ipn is permanently protected and will never allow force-stop, clear data, or uninstall."
+      />
+    {:else if activeTab === 'files'}
+      <PlaceholderTab
+        tabId="files"
+        title="File Transfer"
+        description="Browse device storage and transfer files between your computer and Android device over USB or Wi-Fi ADB."
+        highlights={[
+          'Quick browse for Downloads, DCIM, and Documents',
+          'Drag-and-drop push to /sdcard/Download',
+          'Pull screenshots and recordings to desktop',
+          'Bounded progress tracking with clean cancellation',
+        ]}
+      />
+    {:else}
+      <AdvancedTab
+        {deps}
+        {depsLoading}
+        {depsError}
+        {missingDeps}
+        installHint={currentInstallHint}
+        {osName}
+        {wifiHost}
+        {wifiPort}
+        {parsedWifiPort}
+        {wifiBusy}
+        {wifiNotice}
+        {readyUsbDevice}
+        {defaultRecordDir}
+        {customRecordDir}
+        {isSessionActive}
+        onChangeWifiHost={(val) => {
+          wifiHost = val;
+        }}
+        onChangeWifiPort={(val) => {
+          wifiPort = val;
+        }}
+        onProbeTcp={handleProbeTcp}
+        onConnectWifi={handleConnectWifi}
+        onEnableTcpip={handleEnableTcpip}
+        onChangeCustomRecordDir={(val) => {
+          customRecordDir = val;
+        }}
+        onResetRecordDir={() => {
+          customRecordDir = '';
+        }}
+        onRecheckDeps={refreshAll}
+      />
+    {/if}
+
+    <footer class="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
+      <span>Phase 2 &middot; Telemetry, Tray &amp; Recording</span>
       {#if lastRefreshedAt}
         <span class="tabular-nums">Devices refreshed {lastRefreshedAt}</span>
       {/if}

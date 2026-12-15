@@ -38,7 +38,13 @@ export interface AdbActionResult {
   probe: TcpProbeResult | null;
 }
 
-export type QualityPreset = 'saver' | 'balanced' | 'sharp';
+export type QualityPreset = 'saver' | 'balanced' | 'sharp' | 'custom';
+
+export interface CustomQualityConfig {
+  max_size: number | null;
+  video_bit_rate: string | null;
+  max_fps: number | null;
+}
 
 export type SessionStatus = 'idle' | 'connecting' | 'live' | 'error';
 
@@ -47,9 +53,12 @@ export interface MirrorConfig {
   wifi_host: string | null;
   wifi_port: number | null;
   quality: QualityPreset;
+  custom_quality: CustomQualityConfig | null;
   turn_screen_off: boolean;
   stay_awake: boolean;
   audio_enabled: boolean;
+  record_enabled: boolean;
+  record_dir: string | null;
   record_path: string | null;
 }
 
@@ -60,4 +69,34 @@ export interface SessionSnapshot {
   pid: number | null;
   message: string | null;
   exit_code: number | null;
+  recording_path: string | null;
+  is_recording: boolean;
+}
+
+export interface BatteryTelemetry {
+  level: number | null;
+  charging: boolean;
+  plugged: boolean;
+  power_source: string | null;
+  status: string | null;
+  temperature_c: number | null;
+}
+
+export interface TelemetrySnapshot {
+  target: string | null;
+  active: boolean;
+  is_wifi: boolean;
+  battery: BatteryTelemetry | null;
+  ping_ms: number | null;
+  fps: number | null;
+  updated_at_ms: number | null;
+  error: string | null;
+}
+
+export type TabId = 'control' | 'apps' | 'files' | 'advanced';
+
+export interface WifiNotice {
+  tone: 'success' | 'warning' | 'error';
+  text: string;
+  meta?: string;
 }

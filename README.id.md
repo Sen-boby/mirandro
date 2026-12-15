@@ -10,7 +10,8 @@ Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcp
 
 ## Fitur Utama
 
-- **Penemuan ADB USB & Wi-Fi dengan Pra-Cek TCP (*Pre-Flight TCP Probe*):** Mendeteksi perangkat ADB USB dan nirkabel secara otomatis, mendukung alur koneksi Wi-Fi dengan cepat, serta menjalankan pemeriksaan keterjangkauan TCP sebelum memulai sesi.
+- **Mesin Bawaan Tanpa CLI (*Zero-CLI Bundled Engine*):** Paket rilis resmi sudah menyertakan biner `scrcpy` v5.1 dan `adb` yang tidak dimodifikasi — tidak perlu instalasi lewat CMD, PowerShell, atau Terminal.
+- **Penemuan ADB USB & Wi-Fi dengan Pra-Cek TCP (*Pre-Flight TCP Probe*):** Mendeteksi perangkat ADB USB dan nirkabel secara otomatis, mengisi alamat IP Wi-Fi ponsel secara otomatis, serta menjalankan pemeriksaan keterjangkauan TCP sebelum memulai sesi.
 - **Preset Kualitas:** Beralih dengan mudah antara **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), dan batas **Custom** (ukuran maksimum, bitrate video, serta FPS maksimum).
 - **Telemetri Langsung:** Pemantauan waktu nyata untuk FPS, ping jaringan, tingkat baterai, status pengisian daya, dan suhu perangkat.
 - **System Tray:** Menu baki sistem bawaan yang menampilkan status sesi secara langsung, dilengkapi pintasan tampilkan/sembunyikan jendela serta aksi Mulai/Hentikan Mirror.
@@ -18,42 +19,17 @@ Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcp
 - **Peluncur Aplikasi *Virtual Display*:** Menjalankan aplikasi Android tertentu di jendela layar virtual tersendiri tanpa membangunkan atau mengganggu layar utama ponsel.
 - **Seret & Lepas (*Drag-and-Drop*) APK dan Kirim File:** Seret file `.apk` ke aplikasi untuk menginstalnya otomatis via `adb`, atau seret file apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
 - **Tangkapan Layar Sekali Klik dengan Buka Folder:** Ambil tangkapan layar PNG resolusi penuh langsung ke komputer Anda dan buka lokasinya seketika di Finder, File Explorer, atau pengelola file Linux.
-- **Mirroring Kamera:** Alirkan kamera depan atau belakang perangkat Android langsung ke desktop Anda melalui `scrcpy`.
+- **Mirroring Kamera:** Alirkan kamera depan atau belakang perangkat Android langsung ke desktop Anda melalui `scrcpy`, dengan mikrofon ponsel dibisukan secara bawaan untuk mencegah umpan balik suara (*feedback*) speaker.
 
-## Prasyarat (`scrcpy` & `adb`)
+## Instalasi (Tanpa CLI)
 
-Mirandro **tidak** menyertakan `scrcpy` atau `adb` di dalam paketnya — instal keduanya secara terpisah dan pastikan keduanya tersedia di `PATH` sistem Anda.
+Mirandro sudah menyertakan **`scrcpy` v5.1** dan **`adb`** langsung di dalam setiap paket rilis resmi — Anda **tidak** perlu membuka CMD, PowerShell, atau Terminal untuk memasang dependensi:
 
-### macOS
+- **Windows:** Unduh dan jalankan installer `.exe`.
+- **macOS:** Unduh paket Universal `.dmg` (Apple Silicon & Intel) lalu seret **Mirandro** ke folder **Applications**.
+- **Linux:** Unduh paket `.AppImage` atau `.deb` lalu jalankan Mirandro secara langsung.
 
-```bash
-brew install scrcpy
-```
-
-*(Homebrew akan menginstal `scrcpy` bersama `adb` melalui `android-platform-tools`.)*
-
-### Windows
-
-```powershell
-winget install Genymobile.scrcpy
-```
-
-Sebagai alternatif, instal melalui [Scoop](https://scoop.sh/) (`scoop install scrcpy`) atau unduh arsip resmi [rilis Windows scrcpy](https://github.com/Genymobile/scrcpy/releases) lalu tambahkan foldernya ke `PATH` Anda (paket `scrcpy` untuk Windows sudah menyertakan `adb.exe`).
-
-### Linux
-
-- **Debian / Ubuntu:**
-  ```bash
-  sudo apt install scrcpy adb
-  ```
-- **Arch Linux:**
-  ```bash
-  sudo pacman -S scrcpy android-tools
-  ```
-- **Fedora:**
-  ```bash
-  sudo dnf install scrcpy android-tools
-  ```
+Cukup instal, buka Mirandro, colokkan ponsel Android Anda, dan mulai mirroring.
 
 ## Cara Menggunakan
 
@@ -73,14 +49,14 @@ Sebagai alternatif, instal melalui [Scoop](https://scoop.sh/) (`scoop install sc
 ### Langkah 3 — Beralih ke Nirkabel (Wi-Fi ADB)
 
 1. Pastikan ponsel dan komputer terhubung ke jaringan Wi-Fi yang sama saat ponsel masih tersambung lewat USB.
-2. Buka tab **Advanced**, lalu klik **Enable TCP/IP** untuk mengaktifkan port `5555`.
-3. Cabut kabel USB, masukkan alamat IP ponsel Anda (port `5555`), lalu klik **Probe** untuk mengecek koneksi atau **Connect Wi-Fi** untuk langsung tersambung.
+2. Buka tab **Advanced**, lalu klik **Enable TCP/IP** (atau **Detect IP**) — Mirandro akan mengaktifkan port `5555` dan mengisi alamat IP Wi-Fi ponsel Anda secara otomatis.
+3. Cabut kabel USB, lalu klik **Probe** untuk mengecek keterjangkauan atau **Connect Wi-Fi** untuk langsung tersambung.
 4. Pilih perangkat nirkabel tersebut di bilah atas, kemudian klik **Start Mirror**.
 
 ### Langkah 4 — Perekaman & Mirroring Kamera
 
 - **Rekam Layar (`.mkv`):** Aktifkan tombol **Record (`.mkv`)** sebelum memulai sesi. Setelah selesai, klik **Stop** agar Mirandro menghentikan `scrcpy` secara halus sehingga file `.mkv` tersimpan rapi tanpa korup.
-- **Mirroring Kamera (Android 12+):** Ubah **Video Source** ke **Front Camera** atau **Back Camera** sebelum mengklik **Start Mirror** untuk menampilkan umpan kamera ponsel langsung di desktop Anda.
+- **Mirroring Kamera (Android 12+):** Ubah **Video Source** ke **Front Camera** atau **Back Camera** sebelum mengklik **Start Mirror** untuk menampilkan umpan kamera ponsel langsung di desktop Anda. Audio mikrofon ponsel dibisukan secara bawaan untuk mencegah *feedback* speaker; jika Anda menggunakan headphone, aktifkan opsi **Camera Mic Audio**.
 
 ### Langkah 5 — Utilitas Harian
 
@@ -88,6 +64,37 @@ Sebagai alternatif, instal melalui [Scoop](https://scoop.sh/) (`scoop install sc
 - **Tab Files:** Seret dan lepas file `.apk` ke area drop untuk menginstalnya secara otomatis melalui `adb`, atau seret file lain apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
 - **Screenshot & Open Folder:** Klik **Screenshot** di **Top Bar**, tab **Control**, atau tab **Files** untuk menyimpan tangkapan layar `.png` beresolusi penuh, lalu klik **Open Folder** untuk langsung membuka lokasi file di Finder, File Explorer, atau pengelola file Linux.
 - **System Tray:** Klik ikon Mirandro di baki sistem untuk memantau status sesi secara langsung, menampilkan atau menyembunyikan jendela utama, memulai/menghentikan mirroring, atau keluar dari aplikasi dengan bersih.
+
+## Opsional: Cadangan System PATH & Pengguna Lanjutan
+
+Sebagian besar pengguna tidak perlu menyentuh perintah CLI. Namun, Mirandro tetap mendukung biner yang terpasang di sistem untuk kebutuhan lanjutan:
+
+- **Fallback Otomatis & Atomik:** Pada distro Linux dengan pustaka bersama (*shared libraries*) yang tidak kompatibel atau lingkungan terbatas saat biner bawaan tidak dapat berjalan, Mirandro otomatis beralih ke pasangan `scrcpy` dan `adb` di `System PATH` secara utuh (*atomic*).
+- **Pilihan Sumber Mesin Manual (*Engine Source*):** Buka tab **Advanced** untuk mengganti **Engine Source** antara **`Auto (Bundled)`** dan **`System PATH`**, lalu klik **Recheck Engine** untuk memverifikasi ulang biner aktif. Mode `System PATH` sangat berguna bagi pengguna Android Studio atau Homebrew yang ingin berbagi server `adb` yang sama pada port `5037`.
+
+Jika Anda memilih atau membutuhkan biner yang terpasang di sistem:
+
+- **Windows:** `winget install Genymobile.scrcpy`
+- **macOS:** `brew install scrcpy` *(menginstal `scrcpy` dan `adb` melalui `android-platform-tools`)*
+- **Linux (Debian / Ubuntu):** `sudo apt install scrcpy adb`
+
+## Catatan Platform
+
+### Aplikasi macOS Belum Ditandatangani (Gatekeeper)
+
+Rilis beta macOS prabangun saat ini belum ditandatangani (*unsigned*) dan belum dinotariskan dengan Apple Developer ID. Jika macOS Gatekeeper memblokir aplikasi saat pertama kali dibuka:
+
+1. Hapus atribut karantina melalui Terminal:
+   ```bash
+   xattr -cr /Applications/Mirandro.app
+   ```
+2. Atau buka **System Settings > Privacy & Security**, gulir ke bawah, lalu klik **Open Anyway** di samping pemberitahuan Mirandro.
+
+Pada macOS 15 (Sequoia) dan yang lebih baru, Wi-Fi ADB juga memerlukan izin Jaringan Lokal (**System Settings > Privacy & Security > Local Network**).
+
+### Windows SmartScreen
+
+Installer beta Windows prabangun saat ini belum ditandatangani. Jika Microsoft Defender SmartScreen menampilkan **"Windows protected your PC"**, klik **More info** lalu pilih **Run anyway**.
 
 ## Membangun dari Kode Sumber
 
@@ -124,24 +131,11 @@ Bangun paket/installer produksi untuk sistem operasi Anda saat ini:
 npm run tauri build
 ```
 
-## Catatan Platform
-
-### Aplikasi macOS Belum Ditandatangani (Gatekeeper)
-
-Rilis beta macOS prabangun saat ini belum ditandatangani (*unsigned*) dan belum dinotariskan dengan Apple Developer ID. Jika macOS Gatekeeper memblokir aplikasi saat pertama kali dibuka:
-
-1. Hapus atribut karantina melalui Terminal:
-   ```bash
-   xattr -cr /Applications/Mirandro.app
-   ```
-2. Atau buka **System Settings > Privacy & Security**, gulir ke bawah, lalu klik **Open Anyway** di samping pemberitahuan Mirandro.
-
-Pada macOS 15 (Sequoia) dan yang lebih baru, Wi-Fi ADB juga memerlukan izin Jaringan Lokal (**System Settings > Privacy & Security > Local Network**).
-
 ## Kredit & Lisensi
 
-Mirandro adalah antarmuka pihak ketiga yang independen dan **tidak** menyertakan `scrcpy` maupun `adb`.
+Mirandro adalah antarmuka pihak ketiga yang independen. Paket rilis prabangun menyertakan biner `scrcpy` v5.1 dan Android Platform-Tools (`adb`) yang tidak dimodifikasi beserta catatan atribusi `THIRD_PARTY_LICENSES.txt`.
 
 - **Mirandro:** Berlisensi di bawah [MIT License](LICENSE).
 - **scrcpy:** Dibuat oleh Genymobile ([https://github.com/Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)), berlisensi di bawah Apache License 2.0.
+- **Android Platform-Tools (`adb`):** Disediakan oleh Google ([https://developer.android.com/tools/releases/platform-tools](https://developer.android.com/tools/releases/platform-tools)), berlisensi di bawah Apache License 2.0.
 - **Ubuntu Font Family:** Aset tipografi opsional di bawah Ubuntu Font Licence 1.0 — lihat [Resources/Fonts/UBUNTU-FONT-LICENCE.txt](Resources/Fonts/UBUNTU-FONT-LICENCE.txt).

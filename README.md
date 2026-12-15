@@ -10,7 +10,8 @@ Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https:
 
 ## Key Features
 
-- **USB & Wi-Fi ADB Discovery with Pre-Flight TCP Probe:** Automatically discovers USB and wireless ADB targets, supports quick Wi-Fi pairing/connect workflows, and runs a fast TCP reachability check before starting a session.
+- **Zero-CLI Bundled Engine:** Prebuilt installers include unmodified `scrcpy` v5.1 and `adb` binaries out of the box — no CMD, PowerShell, or Terminal setup required.
+- **USB & Wi-Fi ADB Discovery with Pre-Flight TCP Probe:** Automatically discovers USB and wireless ADB targets, auto-detects your phone's Wi-Fi IP, and runs a fast TCP reachability check before starting a session.
 - **Quality Presets:** Switch cleanly between **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), and **Custom** limits (max size, video bitrate, and max FPS).
 - **Live Telemetry:** Real-time readouts for FPS, network ping, battery level, charging state, and device temperature.
 - **System Tray:** Native tray menu showing live session status with quick window toggle and Start/Stop Mirror actions.
@@ -18,42 +19,17 @@ Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https:
 - **Virtual Display App Launcher:** Launch individual Android apps into dedicated virtual display windows without waking or interrupting the main device screen.
 - **Drag-and-Drop APK & File Push:** Drop `.apk` files onto the app to install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
 - **One-Click Screenshots with Open Folder Reveal:** Capture full-resolution PNG screenshots directly to your computer and jump straight to the saved file in Finder, File Explorer, or your Linux file manager.
-- **Camera Mirroring:** Stream your Android device's front or rear camera directly to your desktop via `scrcpy`.
+- **Camera Mirroring:** Stream your Android device's front or rear camera directly to your desktop via `scrcpy`, with microphone audio muted by default to prevent speaker feedback.
 
-## Prerequisites (`scrcpy` & `adb`)
+## Installation (Zero-CLI Setup)
 
-Mirandro does **not** bundle `scrcpy` or `adb` — install them separately and make sure they are available on your `PATH`.
+Mirandro bundles **`scrcpy` v5.1** and **`adb`** directly inside every official release package — you do **not** need to open CMD, PowerShell, or Terminal to install dependencies:
 
-### macOS
+- **Windows:** Download and run the `.exe` installer.
+- **macOS:** Download the Universal `.dmg` (Apple Silicon & Intel) and drag **Mirandro** into **Applications**.
+- **Linux:** Download the `.AppImage` or `.deb` package and launch Mirandro directly.
 
-```bash
-brew install scrcpy
-```
-
-*(Homebrew installs `scrcpy` alongside `adb` via `android-platform-tools`.)*
-
-### Windows
-
-```powershell
-winget install Genymobile.scrcpy
-```
-
-Alternatively, install via [Scoop](https://scoop.sh/) (`scoop install scrcpy`) or download the official [scrcpy Windows release zip](https://github.com/Genymobile/scrcpy/releases) and add its folder to your `PATH` (Windows builds of `scrcpy` include `adb.exe`).
-
-### Linux
-
-- **Debian / Ubuntu:**
-  ```bash
-  sudo apt install scrcpy adb
-  ```
-- **Arch Linux:**
-  ```bash
-  sudo pacman -S scrcpy android-tools
-  ```
-- **Fedora:**
-  ```bash
-  sudo dnf install scrcpy android-tools
-  ```
+Just install, open Mirandro, plug in your Android phone, and start mirroring.
 
 ## How to Use
 
@@ -73,14 +49,14 @@ Alternatively, install via [Scoop](https://scoop.sh/) (`scoop install scrcpy`) o
 ### Step 3 — Switch to Wireless (Wi-Fi ADB)
 
 1. Connect your phone and computer to the same Wi-Fi network while the phone is still plugged in over USB.
-2. Open the **Advanced** tab and click **Enable TCP/IP** to listen on port `5555`.
-3. Unplug the USB cable, enter your phone's IP address (port `5555`), and click **Probe** to verify reachability or **Connect Wi-Fi** to connect.
+2. Open the **Advanced** tab and click **Enable TCP/IP** (or **Detect IP**) — Mirandro enables port `5555` and automatically fills in your phone's Wi-Fi IP address.
+3. Unplug the USB cable, then click **Probe** to verify reachability or **Connect Wi-Fi** to connect.
 4. Select the wireless device from the top bar and click **Start Mirror**.
 
 ### Step 4 — Recording & Camera Mirroring
 
 - **Screen Recording (`.mkv`):** Toggle **Record (`.mkv`)** on before starting a session. When you are done, click **Stop** so Mirandro signals `scrcpy` gracefully and finalizes the `.mkv` file without corruption.
-- **Camera Mirroring (Android 12+):** Switch **Video Source** to **Front Camera** or **Back Camera** before clicking **Start Mirror** to stream your phone's camera feed to your desktop.
+- **Camera Mirroring (Android 12+):** Switch **Video Source** to **Front Camera** or **Back Camera** before clicking **Start Mirror** to stream your phone's camera feed to your desktop. Phone microphone audio is muted by default to prevent speaker feedback; if you are wearing headphones, enable the opt-in **Camera Mic Audio** toggle.
 
 ### Step 5 — Daily Utilities
 
@@ -88,6 +64,37 @@ Alternatively, install via [Scoop](https://scoop.sh/) (`scoop install scrcpy`) o
 - **Files tab:** Drag and drop `.apk` files onto the drop zone to auto-install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
 - **Screenshots & Open Folder:** Click **Screenshot** in the **Top Bar**, **Control** tab, or **Files** tab to capture a full-resolution `.png`, then click **Open Folder** to reveal the saved file in Finder, File Explorer, or your Linux file manager.
 - **System Tray:** Click the Mirandro tray icon to check live session status, show or hide the main window, start or stop mirroring, or quit cleanly.
+
+## Optional: System PATH Fallback & Power Users
+
+Most users never need to touch CLI tools. However, Mirandro also supports system-installed binaries for advanced workflows:
+
+- **Automatic Atomic Fallback:** On Linux distributions with incompatible shared libraries or in restricted environments where the bundled binaries cannot run, Mirandro automatically falls back to `scrcpy` and `adb` on your `System PATH` as a single atomic pair.
+- **Manual Engine Source Override:** Open the **Advanced** tab to switch **Engine Source** between **`Auto (Bundled)`** and **`System PATH`**, and click **Recheck Engine** to re-verify active binaries. Switching to `System PATH` is especially useful for Android Studio or Homebrew users who want Mirandro to share the same `adb` server on port `5037`.
+
+If you prefer or need system-installed binaries:
+
+- **Windows:** `winget install Genymobile.scrcpy`
+- **macOS:** `brew install scrcpy` *(installs `scrcpy` and `adb` via `android-platform-tools`)*
+- **Linux (Debian / Ubuntu):** `sudo apt install scrcpy adb`
+
+## Platform Notes
+
+### macOS Unsigned App (Gatekeeper)
+
+Prebuilt macOS beta releases are currently unsigned and not notarized with an Apple Developer ID. If macOS Gatekeeper blocks the app on first launch:
+
+1. Clear the quarantine attribute from Terminal:
+   ```bash
+   xattr -cr /Applications/Mirandro.app
+   ```
+2. Or open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Mirandro notice.
+
+On macOS 15 (Sequoia) and later, Wi-Fi ADB also requires Local Network permission (**System Settings > Privacy & Security > Local Network**).
+
+### Windows SmartScreen
+
+Prebuilt Windows beta installers are currently unsigned. If Microsoft Defender SmartScreen displays **"Windows protected your PC"**, click **More info** and then **Run anyway**.
 
 ## Build from Source
 
@@ -124,24 +131,11 @@ Build a production installer/bundle for your current OS:
 npm run tauri build
 ```
 
-## Platform Notes
-
-### macOS Unsigned App (Gatekeeper)
-
-Prebuilt macOS beta releases are currently unsigned and not notarized with an Apple Developer ID. If macOS Gatekeeper blocks the app on first launch:
-
-1. Clear the quarantine attribute from Terminal:
-   ```bash
-   xattr -cr /Applications/Mirandro.app
-   ```
-2. Or open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Mirandro notice.
-
-On macOS 15 (Sequoia) and later, Wi-Fi ADB also requires Local Network permission (**System Settings > Privacy & Security > Local Network**).
-
 ## Credits & Licensing
 
-Mirandro is an independent third-party GUI and does **not** bundle `scrcpy` or `adb`.
+Mirandro is an independent third-party GUI. Prebuilt release packages bundle unmodified `scrcpy` v5.1 and Android Platform-Tools (`adb`) binaries alongside a `THIRD_PARTY_LICENSES.txt` attribution notice.
 
 - **Mirandro:** Licensed under the [MIT License](LICENSE).
 - **scrcpy:** Created by Genymobile ([https://github.com/Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)), licensed under the Apache License 2.0.
+- **Android Platform-Tools (`adb`):** Provided by Google ([https://developer.android.com/tools/releases/platform-tools](https://developer.android.com/tools/releases/platform-tools)), licensed under the Apache License 2.0.
 - **Ubuntu Font Family:** Optional typography assets under the Ubuntu Font Licence 1.0 — see [Resources/Fonts/UBUNTU-FONT-LICENCE.txt](Resources/Fonts/UBUNTU-FONT-LICENCE.txt).

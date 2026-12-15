@@ -1,3 +1,7 @@
+<p align="center">
+  <b>English</b> · <a href="./README.id.md">Bahasa Indonesia</a> · <a href="./README.ar.md">العربية</a>
+</p>
+
 # Mirandro
 
 Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy) and `adb`, built with **Tauri v2 (Rust)** and **Svelte 5 + TypeScript + Tailwind CSS**. From a single unified codebase for **Windows, Linux, and macOS**, it provides a calm desktop interface for mirroring, controlling, recording, and managing Android devices over USB or Wi-Fi.
@@ -50,6 +54,40 @@ Alternatively, install via [Scoop](https://scoop.sh/) (`scoop install scrcpy`) o
   ```bash
   sudo dnf install scrcpy android-tools
   ```
+
+## How to Use
+
+### Step 1 — Prepare Your Android Device
+
+1. Open **Settings > About phone** on your Android device and tap **Build number** 7 times to enable **Developer options**.
+2. Go to **Settings > System > Developer options** (or **Settings > Developer options**) and turn on **USB debugging**.
+3. Connect your phone to your computer via USB and tap **Allow** on the **"Allow USB debugging?"** prompt on your phone (you can also check *Always allow from this computer*).
+
+### Step 2 — Mirror via USB
+
+1. Plug your Android device into your computer via USB and launch Mirandro.
+2. Click **Refresh** in the top bar and select your device from the device list.
+3. On the **Control** tab, choose a quality preset: **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), or **Custom**.
+4. Click **Start Mirror** to launch the live mirroring window.
+
+### Step 3 — Switch to Wireless (Wi-Fi ADB)
+
+1. Connect your phone and computer to the same Wi-Fi network while the phone is still plugged in over USB.
+2. Open the **Advanced** tab and click **Enable TCP/IP** to listen on port `5555`.
+3. Unplug the USB cable, enter your phone's IP address (port `5555`), and click **Probe** to verify reachability or **Connect Wi-Fi** to connect.
+4. Select the wireless device from the top bar and click **Start Mirror**.
+
+### Step 4 — Recording & Camera Mirroring
+
+- **Screen Recording (`.mkv`):** Toggle **Record (`.mkv`)** on before starting a session. When you are done, click **Stop** so Mirandro signals `scrcpy` gracefully and finalizes the `.mkv` file without corruption.
+- **Camera Mirroring (Android 12+):** Switch **Video Source** to **Front Camera** or **Back Camera** before clicking **Start Mirror** to stream your phone's camera feed to your desktop.
+
+### Step 5 — Daily Utilities
+
+- **Apps tab:** Click **Refresh**, search for an installed app, and click it to launch it in its own **Virtual Display** without waking or disturbing the main phone screen. *(Safety note: do not launch or manipulate VPN apps such as `com.tailscale.ipn` over an active remote session, as disrupting the VPN can drop your connection.)*
+- **Files tab:** Drag and drop `.apk` files onto the drop zone to auto-install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
+- **Screenshots & Open Folder:** Click **Screenshot** in the **Top Bar**, **Control** tab, or **Files** tab to capture a full-resolution `.png`, then click **Open Folder** to reveal the saved file in Finder, File Explorer, or your Linux file manager.
+- **System Tray:** Click the Mirandro tray icon to check live session status, show or hide the main window, start or stop mirroring, or quit cleanly.
 
 ## Build from Source
 

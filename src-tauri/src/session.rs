@@ -28,6 +28,21 @@ const CUSTOM_DEFAULT_MAX_SIZE: u32 = 1280;
 const CUSTOM_DEFAULT_BIT_RATE: &str = "4M";
 const CUSTOM_DEFAULT_MAX_FPS: u32 = 60;
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MirrorMode {
+    #[default]
+    Display,
+    CameraFront,
+    CameraBack,
+}
+
+impl MirrorMode {
+    pub fn is_camera(self) -> bool {
+        matches!(self, MirrorMode::CameraFront | MirrorMode::CameraBack)
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum QualityPreset {
@@ -71,6 +86,8 @@ pub struct MirrorConfig {
     pub quality: QualityPreset,
     #[serde(default)]
     pub custom_quality: Option<CustomQualityConfig>,
+    #[serde(default)]
+    pub mirror_mode: MirrorMode,
     pub turn_screen_off: bool,
     pub stay_awake: bool,
     pub audio_enabled: bool,
@@ -116,6 +133,7 @@ struct LaunchSpec {
     tcp_probe_target: Option<(String, u16)>,
     telemetry_target: TelemetryTarget,
     recording_path: Option<String>,
+    mirror_mode: MirrorMode,
 }
 
 struct ActiveSession {
@@ -220,7 +238,7 @@ fn validate_video_bit_rate(raw: &str) -> Result<String, String> {
     Ok(format!("{numeric}{suffix}"))
 }
 
-fn build_quality_args(
+pub(crate) fn build_quality_args(
     preset: QualityPreset,
     custom: Option<&CustomQualityConfig>,
 ) -> Result<Vec<String>, String> {
@@ -290,18 +308,23 @@ fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     (year, m as u32, d as u32)
 }
 
-/// Format a cross-platform safe timestamped `.mkv` recording filename from Unix seconds (UTC).
-pub fn format_recording_filename(unix_secs: u64) -> String {
+/// Format UTC timestamp `YYYYMMDD-HHMMSS` from Unix seconds.
+pub(crate) fn format_utc_timestamp(unix_secs: u64) -> String {
     let days = (unix_secs / 86_400) as i64;
     let secs_of_day = unix_secs % 86_400;
     let hour = secs_of_day / 3_600;
     let minute = (secs_of_day % 3_600) / 60;
     let second = secs_of_day % 60;
     let (year, month, day) = civil_from_days(days);
-    format!("mirandro-{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}.mkv")
+    format!("{year:04}{month:02}{day:02}-{hour:02}{minute:02}{second:02}")
 }
 
-fn current_unix_secs() -> u64 {
+/// Format a cross-platform safe timestamped `.mkv` recording filename from Unix seconds (UTC).
+pub fn format_recording_filename(unix_secs: u64) -> String {
+    format!("mirandro-{}.mkv", format_utc_timestamp(unix_secs))
+}
+
+pub(crate) fn current_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -366,14 +389,14 @@ fn resolve_recording_path(
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ResolvedTarget {
-    flag: String,
-    label: String,
-    tcp_probe_target: Option<(String, u16)>,
-    telemetry_target: TelemetryTarget,
+pub(crate) struct ResolvedTarget {
+    pub flag: String,
+    pub label: String,
+    pub tcp_probe_target: Option<(String, u16)>,
+    pub telemetry_target: TelemetryTarget,
 }
 
-fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, String> {
+pub(crate) fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, String> {
     let serial_trimmed = config
         .serial
         .as_deref()
@@ -416,16 +439,33 @@ pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
     let target = resolve_target(config)?;
     let quality_flags = build_quality_args(config.quality, config.custom_quality.as_ref())?;
 
-    let mut args = Vec::with_capacity(14);
+    let mut args = Vec::with_capacity(16);
     args.push(target.flag);
+
+    match config.mirror_mode {
+        MirrorMode::Display => {}
+        MirrorMode::CameraFront => {
+            args.push("--video-source=camera".to_string());
+            args.push("--camera-facing=front".to_string());
+        }
+        MirrorMode::CameraBack => {
+            args.push("--video-source=camera".to_string());
+            args.push("--camera-facing=back".to_string());
+        }
+    }
+
     args.extend(quality_flags);
 
-    if config.turn_screen_off {
-        args.push("--turn-screen-off".to_string());
+    // Display/control-only flags are incompatible with camera mirroring mode.
+    if !config.mirror_mode.is_camera() {
+        if config.turn_screen_off {
+            args.push("--turn-screen-off".to_string());
+        }
+        if config.stay_awake {
+            args.push("--stay-awake".to_string());
+        }
     }
-    if config.stay_awake {
-        args.push("--stay-awake".to_string());
-    }
+
     if !config.audio_enabled {
         args.push("--no-audio".to_string());
     }
@@ -459,6 +499,7 @@ fn build_launch_spec(app: &AppHandle, config: &MirrorConfig) -> Result<LaunchSpe
         tcp_probe_target: target.tcp_probe_target,
         telemetry_target: target.telemetry_target,
         recording_path: resolved_record_path,
+        mirror_mode: config.mirror_mode,
     })
 }
 
@@ -493,7 +534,7 @@ pub fn extract_fps_line(line: &str) -> Option<u32> {
     None
 }
 
-fn extract_error_line(line: &str) -> Option<String> {
+pub(crate) fn extract_error_line(line: &str) -> Option<String> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -646,7 +687,7 @@ where
     emit_snapshot(app, state, &emitted);
 }
 
-fn terminate_child_slot_gracefully(child_slot: &Arc<Mutex<Option<Child>>>) {
+pub(crate) fn terminate_child_slot_gracefully(child_slot: &Arc<Mutex<Option<Child>>>) {
     let pid_and_graceful = {
         let mut slot = child_slot.lock().unwrap_or_else(|e| e.into_inner());
         let Some(child) = slot.as_mut() else {
@@ -968,10 +1009,23 @@ fn run_session_worker(
             update_active_snapshot(&state, &app, session_id, |snap| {
                 if snap.status == SessionStatus::Connecting {
                     snap.status = SessionStatus::Live;
-                    snap.message = Some(if snap.is_recording {
-                        "Mirroring and recording active.".to_string()
-                    } else {
-                        "Mirroring active.".to_string()
+                    snap.message = Some(match (spec.mirror_mode, snap.is_recording) {
+                        (MirrorMode::CameraFront, true) => {
+                            "Front camera mirroring and recording active.".to_string()
+                        }
+                        (MirrorMode::CameraFront, false) => {
+                            "Front camera mirroring active.".to_string()
+                        }
+                        (MirrorMode::CameraBack, true) => {
+                            "Back camera mirroring and recording active.".to_string()
+                        }
+                        (MirrorMode::CameraBack, false) => {
+                            "Back camera mirroring active.".to_string()
+                        }
+                        (MirrorMode::Display, true) => {
+                            "Mirroring and recording active.".to_string()
+                        }
+                        (MirrorMode::Display, false) => "Mirroring active.".to_string(),
                     });
                 }
             });
@@ -1096,7 +1150,7 @@ pub async fn stop_mirror(
 mod tests {
     use super::{
         build_scrcpy_args, extract_error_line, extract_fps_line, format_recording_filename,
-        line_indicates_live, CustomQualityConfig, MirrorConfig, QualityPreset,
+        line_indicates_live, CustomQualityConfig, MirrorConfig, MirrorMode, QualityPreset,
     };
 
     fn base_config() -> MirrorConfig {
@@ -1106,6 +1160,7 @@ mod tests {
             wifi_port: None,
             quality: QualityPreset::Balanced,
             custom_quality: None,
+            mirror_mode: MirrorMode::Display,
             turn_screen_off: false,
             stay_awake: false,
             audio_enabled: true,
@@ -1368,5 +1423,68 @@ mod tests {
             Some("Exception on thread Thread[main]")
         );
         assert_eq!(extract_error_line("INFO: Connected"), None);
+    }
+
+    #[test]
+    fn builds_camera_front_and_back_args_omitting_display_only_flags() {
+        let front_config = MirrorConfig {
+            mirror_mode: MirrorMode::CameraFront,
+            turn_screen_off: true,
+            stay_awake: true,
+            audio_enabled: false,
+            ..base_config()
+        };
+
+        let front_args = build_scrcpy_args(&front_config).expect("valid front camera config");
+        assert_eq!(
+            front_args,
+            vec![
+                "--serial=DEV00123456",
+                "--video-source=camera",
+                "--camera-facing=front",
+                "--max-size=1080",
+                "--video-bit-rate=3M",
+                "--max-fps=60",
+                "--no-audio",
+                "--print-fps",
+                "--pause-on-exit=false",
+                "--no-terminal-title",
+            ]
+        );
+        assert!(!front_args.iter().any(|a| a == "--turn-screen-off"));
+        assert!(!front_args.iter().any(|a| a == "--stay-awake"));
+
+        let back_config = MirrorConfig {
+            serial: None,
+            wifi_host: Some("198.51.100.42".to_string()),
+            wifi_port: Some(5555),
+            quality: QualityPreset::Sharp,
+            mirror_mode: MirrorMode::CameraBack,
+            turn_screen_off: true,
+            stay_awake: true,
+            audio_enabled: true,
+            record_enabled: true,
+            record_path: Some("recordings/camera-test.mkv".to_string()),
+            ..base_config()
+        };
+
+        let back_args = build_scrcpy_args(&back_config).expect("valid back camera config");
+        assert_eq!(
+            back_args,
+            vec![
+                "--tcpip=198.51.100.42:5555",
+                "--video-source=camera",
+                "--camera-facing=back",
+                "--max-size=1600",
+                "--video-bit-rate=6M",
+                "--max-fps=60",
+                "--record=recordings/camera-test.mkv",
+                "--print-fps",
+                "--pause-on-exit=false",
+                "--no-terminal-title",
+            ]
+        );
+        assert!(!back_args.iter().any(|a| a == "--turn-screen-off"));
+        assert!(!back_args.iter().any(|a| a == "--stay-awake"));
     }
 }

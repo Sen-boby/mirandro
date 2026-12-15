@@ -28,6 +28,15 @@ pub struct CommandOutput {
     pub stderr: String,
 }
 
+#[derive(Debug, Clone)]
+pub struct BinaryCommandOutput {
+    pub status_code: Option<i32>,
+    pub success: bool,
+    pub stdout: Vec<u8>,
+    pub stdout_truncated: bool,
+    pub stderr: String,
+}
+
 #[derive(Debug)]
 pub enum ProcessError {
     NotFound { program: String },
@@ -168,6 +177,41 @@ fn spawn_pipe_drainer<R: Read + Send + 'static>(mut reader: R) -> mpsc::Receiver
     rx
 }
 
+fn spawn_binary_pipe_drainer<R: Read + Send + 'static>(
+    mut reader: R,
+    max_bytes: usize,
+) -> mpsc::Receiver<(Vec<u8>, bool)> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut captured = Vec::new();
+        let mut truncated = false;
+        let mut chunk = [0u8; 16384];
+
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if captured.len() < max_bytes {
+                        let remaining = max_bytes - captured.len();
+                        let take = remaining.min(n);
+                        captured.extend_from_slice(&chunk[..take]);
+                        if take < n {
+                            truncated = true;
+                        }
+                    } else {
+                        truncated = true;
+                    }
+                    // Continue draining remaining bytes to EOF so the child never blocks on a full pipe.
+                }
+                Err(_) => break,
+            }
+        }
+
+        let _ = tx.send((captured, truncated));
+    });
+    rx
+}
+
 /// Run a short-lived command with an explicit timeout, bounded pipe draining,
 /// and guaranteed child reaping on timeout (zero zombies, zero pipe hangs).
 pub fn run_command_with_timeout<S, I, A>(
@@ -221,6 +265,92 @@ where
                     status_code: status.code(),
                     success: status.success(),
                     stdout,
+                    stderr,
+                });
+            }
+            Ok(None) => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(ProcessError::TimedOut {
+                        program: program_name,
+                        timeout,
+                    });
+                }
+                let remaining = deadline.saturating_duration_since(now);
+                thread::sleep(POLL_INTERVAL.min(remaining));
+            }
+            Err(source) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(ProcessError::Io {
+                    program: program_name,
+                    source,
+                });
+            }
+        }
+    }
+}
+
+/// Run a short-lived command that emits binary stdout (such as `adb exec-out screencap -p`)
+/// with an explicit timeout, bounded binary pipe draining, and guaranteed child reaping.
+pub fn run_command_binary_with_timeout<S, I, A>(
+    program: S,
+    args: I,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<BinaryCommandOutput, ProcessError>
+where
+    S: AsRef<OsStr>,
+    I: IntoIterator<Item = A>,
+    A: AsRef<OsStr>,
+{
+    let program_ref = program.as_ref();
+    let program_name = program_ref.to_string_lossy().into_owned();
+
+    let mut cmd = new_command(program_ref);
+    cmd.args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd.spawn().map_err(|source| {
+        if source.kind() == io::ErrorKind::NotFound {
+            ProcessError::NotFound {
+                program: program_name.clone(),
+            }
+        } else {
+            ProcessError::Io {
+                program: program_name.clone(),
+                source,
+            }
+        }
+    })?;
+
+    let stdout_rx = child
+        .stdout
+        .take()
+        .map(|reader| spawn_binary_pipe_drainer(reader, max_stdout_bytes));
+    let stderr_rx = child.stderr.take().map(spawn_pipe_drainer);
+
+    let deadline = Instant::now() + timeout;
+
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let (stdout, stdout_truncated) = stdout_rx
+                    .and_then(|rx| rx.recv_timeout(PIPE_DRAIN_GRACE).ok())
+                    .unwrap_or_default();
+                let stderr = stderr_rx
+                    .and_then(|rx| rx.recv_timeout(PIPE_DRAIN_GRACE).ok())
+                    .unwrap_or_default();
+
+                return Ok(BinaryCommandOutput {
+                    status_code: status.code(),
+                    success: status.success(),
+                    stdout,
+                    stdout_truncated,
                     stderr,
                 });
             }

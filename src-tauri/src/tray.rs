@@ -1,3 +1,4 @@
+use crate::apps::AppsState;
 use crate::session::{self, AppState, SessionSnapshot, SessionStatus};
 use crate::telemetry::TelemetryState;
 use std::sync::Mutex;
@@ -141,6 +142,9 @@ fn handle_quit(app: &AppHandle) {
     thread::spawn(move || {
         if let Some(telemetry) = app_handle.try_state::<TelemetryState>() {
             telemetry.shutdown();
+        }
+        if let Some(apps_state) = app_handle.try_state::<AppsState>() {
+            apps_state.shutdown_blocking();
         }
         if let Some(session_state) = app_handle.try_state::<AppState>() {
             session_state.shutdown_blocking();

@@ -1,5 +1,7 @@
 mod adb;
+mod apps;
 mod dependencies;
+mod files;
 mod process;
 mod session;
 mod telemetry;
@@ -11,6 +13,7 @@ use tauri::Manager;
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(session::AppState::new())
+        .manage(apps::AppsState::new())
         .manage(telemetry::TelemetryState::new())
         .manage(tray::TrayState::new())
         .setup(|app| {
@@ -29,6 +32,11 @@ pub fn run() {
             session::stop_mirror,
             telemetry::get_telemetry,
             telemetry::set_telemetry_target,
+            apps::list_installed_apps,
+            apps::launch_app_virtual_display,
+            files::install_apk,
+            files::push_file,
+            files::take_screenshot,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mirandro");
@@ -37,6 +45,9 @@ pub fn run() {
         if let tauri::RunEvent::Exit = event {
             let telemetry_state = app_handle.state::<telemetry::TelemetryState>();
             telemetry_state.shutdown();
+
+            let apps_state = app_handle.state::<apps::AppsState>();
+            apps_state.shutdown_blocking();
 
             let session_state = app_handle.state::<session::AppState>();
             session_state.shutdown_blocking();

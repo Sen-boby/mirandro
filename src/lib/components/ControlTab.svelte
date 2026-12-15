@@ -1,5 +1,11 @@
 <script lang="ts">
-  import type { AdbDevice, QualityPreset, SessionSnapshot } from '../types';
+  import type {
+    AdbDevice,
+    MirrorMode,
+    QualityPreset,
+    ScreenshotNotice,
+    SessionSnapshot,
+  } from '../types';
 
   interface Props {
     devices: AdbDevice[];
@@ -12,6 +18,7 @@
     customBitRate: string;
     customMaxFps: string;
     customValidationError: string | null;
+    mirrorMode: MirrorMode;
     turnScreenOff: boolean;
     stayAwake: boolean;
     audioEnabled: boolean;
@@ -22,9 +29,13 @@
     sessionActionError: string | null;
     effectiveTargetLabel: string | null;
     canStartMirror: boolean;
+    canTakeScreenshot: boolean;
+    screenshotBusy: boolean;
+    screenshotNotice: ScreenshotNotice | null;
     onRefreshDevices: () => void;
     onSelectSerial: (serial: string | null) => void;
     onSelectQuality: (preset: QualityPreset) => void;
+    onSelectMirrorMode: (mode: MirrorMode) => void;
     onChangeCustomMaxSize: (value: string) => void;
     onChangeCustomBitRate: (value: string) => void;
     onChangeCustomMaxFps: (value: string) => void;
@@ -34,6 +45,7 @@
     onToggleRecord: () => void;
     onStartMirror: () => void;
     onStopMirror: () => void;
+    onTakeScreenshot: () => void;
     onOpenAdvanced: () => void;
   }
 
@@ -48,6 +60,7 @@
     customBitRate,
     customMaxFps,
     customValidationError,
+    mirrorMode,
     turnScreenOff,
     stayAwake,
     audioEnabled,
@@ -58,9 +71,13 @@
     sessionActionError,
     effectiveTargetLabel,
     canStartMirror,
+    canTakeScreenshot,
+    screenshotBusy,
+    screenshotNotice,
     onRefreshDevices,
     onSelectSerial,
     onSelectQuality,
+    onSelectMirrorMode,
     onChangeCustomMaxSize,
     onChangeCustomBitRate,
     onChangeCustomMaxFps,
@@ -70,11 +87,18 @@
     onToggleRecord,
     onStartMirror,
     onStopMirror,
+    onTakeScreenshot,
     onOpenAdvanced,
   }: Props = $props();
 
   interface PresetOption {
     id: QualityPreset;
+    label: string;
+    detail: string;
+  }
+
+  interface ModeOption {
+    id: MirrorMode;
     label: string;
     detail: string;
   }
@@ -86,9 +110,16 @@
     { id: 'custom', label: 'Custom', detail: 'Manual limits' },
   ];
 
+  const MIRROR_MODES: ModeOption[] = [
+    { id: 'display', label: 'Display', detail: 'Device screen' },
+    { id: 'camera_front', label: 'Front Camera', detail: 'Android 12+' },
+    { id: 'camera_back', label: 'Back Camera', detail: 'Android 12+' },
+  ];
+
   let isSessionActive = $derived(
     session.status === 'connecting' || session.status === 'live'
   );
+  let isCameraMode = $derived(mirrorMode !== 'display');
 
   function deviceStateBadge(state: string): { label: string; classes: string } {
     switch (state) {
@@ -259,43 +290,107 @@
     class="rounded-lg border border-white/[0.08] bg-surface-elevated"
     aria-labelledby="mirror-heading"
   >
-    <div class="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-2.5">
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-2.5">
       <h2 id="mirror-heading" class="text-sm font-medium text-zinc-100">Mirror &amp; Recording</h2>
 
-      <!-- Prominent Record Toggle -->
-      <button
-        type="button"
-        role="switch"
-        aria-checked={recordEnabled}
-        disabled={isSessionActive}
-        onclick={onToggleRecord}
-        title={effectiveRecordDir
-          ? `Save timestamped .mkv recording to ${effectiveRecordDir}`
-          : 'Record mirror session to timestamped .mkv file'}
-        class="inline-flex items-center gap-2 rounded-md border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-60 {recordEnabled ||
-        session.is_recording
-          ? 'border-rose-500/45 bg-rose-500/20 text-rose-100 hover:bg-rose-500/25'
-          : 'border-white/[0.1] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
-      >
-        <span
-          class="h-2 w-2 rounded-full {session.is_recording
-            ? 'bg-rose-400 animate-pulse motion-reduce:animate-none'
-            : recordEnabled
-              ? 'bg-rose-400'
-              : 'bg-zinc-500'}"
-          aria-hidden="true"
-        ></span>
-        <span>
-          {session.is_recording
-            ? 'Recording (.mkv)'
-            : recordEnabled
-              ? 'Record Armed (.mkv)'
-              : 'Record'}
-        </span>
-      </button>
+      <div class="flex items-center gap-2">
+        <!-- Quick Screenshot Button -->
+        <button
+          type="button"
+          onclick={onTakeScreenshot}
+          disabled={!canTakeScreenshot || screenshotBusy}
+          title={canTakeScreenshot
+            ? 'Capture full-resolution PNG screenshot'
+            : 'Select an authorized ADB device first'}
+          class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <svg
+            class="h-3.5 w-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M4 7h3l2-2h6l2 2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
+            />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+          <span>{screenshotBusy ? 'Saving...' : 'Screenshot'}</span>
+        </button>
+
+        <!-- Prominent Record Toggle -->
+        <button
+          type="button"
+          role="switch"
+          aria-checked={recordEnabled}
+          disabled={isSessionActive}
+          onclick={onToggleRecord}
+          title={effectiveRecordDir
+            ? `Save timestamped .mkv recording to ${effectiveRecordDir}`
+            : 'Record mirror session to timestamped .mkv file'}
+          class="inline-flex items-center gap-2 rounded-md border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-400/60 disabled:cursor-not-allowed disabled:opacity-60 {recordEnabled ||
+          session.is_recording
+            ? 'border-rose-500/45 bg-rose-500/20 text-rose-100 hover:bg-rose-500/25'
+            : 'border-white/[0.1] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
+        >
+          <span
+            class="h-2 w-2 rounded-full {session.is_recording
+              ? 'bg-rose-400 animate-pulse motion-reduce:animate-none'
+              : recordEnabled
+                ? 'bg-rose-400'
+                : 'bg-zinc-500'}"
+            aria-hidden="true"
+          ></span>
+          <span>
+            {session.is_recording
+              ? 'Recording (.mkv)'
+              : recordEnabled
+                ? 'Record Armed (.mkv)'
+                : 'Record'}
+          </span>
+        </button>
+      </div>
     </div>
 
     <div class="flex flex-col gap-4 p-4">
+      <!-- Video Source (Display / Camera Mirroring) -->
+      <div class="space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="block text-xs font-medium text-zinc-300">Video Source</span>
+          {#if isCameraMode}
+            <span class="text-[11px] text-zinc-500">
+              Uses <code class="font-mono text-zinc-400">--video-source=camera</code>
+            </span>
+          {/if}
+        </div>
+        <div
+          class="grid grid-cols-3 gap-2"
+          role="radiogroup"
+          aria-label="Mirror video source"
+        >
+          {#each MIRROR_MODES as option (option.id)}
+            {@const active = mirrorMode === option.id}
+            <button
+              type="button"
+              role="radio"
+              aria-checked={active}
+              disabled={isSessionActive}
+              onclick={() => onSelectMirrorMode(option.id)}
+              class="flex flex-col items-start rounded-md border px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60 {active
+                ? 'border-emerald-500/45 bg-emerald-500/[0.1] text-zinc-50'
+                : 'border-white/[0.08] bg-surface-card text-zinc-300 hover:bg-surface-hover'}"
+            >
+              <span class="text-xs font-medium">{option.label}</span>
+              <span class="mt-0.5 text-[11px] text-zinc-400">{option.detail}</span>
+            </button>
+          {/each}
+        </div>
+      </div>
+
       <!-- Quality Presets -->
       <div class="space-y-2">
         <span class="block text-xs font-medium text-zinc-300">Quality Preset</span>
@@ -394,23 +489,27 @@
         <button
           type="button"
           role="switch"
-          aria-checked={turnScreenOff}
-          disabled={isSessionActive}
+          aria-checked={!isCameraMode && turnScreenOff}
+          disabled={isSessionActive || isCameraMode}
           onclick={onToggleTurnScreenOff}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
+          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <div>
             <span class="block text-xs font-medium text-zinc-100">Turn screen off</span>
-            <span class="block text-[11px] text-zinc-500">Dim device display</span>
+            <span class="block text-[11px] text-zinc-500">
+              {isCameraMode ? 'Display mode only' : 'Dim device display'}
+            </span>
           </div>
           <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {turnScreenOff
+            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
+            turnScreenOff
               ? 'border-emerald-400/50 bg-emerald-500/30'
               : 'border-white/[0.12] bg-surface-base'}"
             aria-hidden="true"
           >
             <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {turnScreenOff
+              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
+              turnScreenOff
                 ? 'translate-x-4 bg-emerald-300'
                 : 'translate-x-0.5 bg-zinc-400'}"
             ></span>
@@ -420,23 +519,27 @@
         <button
           type="button"
           role="switch"
-          aria-checked={stayAwake}
-          disabled={isSessionActive}
+          aria-checked={!isCameraMode && stayAwake}
+          disabled={isSessionActive || isCameraMode}
           onclick={onToggleStayAwake}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
+          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <div>
             <span class="block text-xs font-medium text-zinc-100">Stay awake</span>
-            <span class="block text-[11px] text-zinc-500">Keep awake plugged in</span>
+            <span class="block text-[11px] text-zinc-500">
+              {isCameraMode ? 'Display mode only' : 'Keep awake plugged in'}
+            </span>
           </div>
           <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {stayAwake
+            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
+            stayAwake
               ? 'border-emerald-400/50 bg-emerald-500/30'
               : 'border-white/[0.12] bg-surface-base'}"
             aria-hidden="true"
           >
             <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {stayAwake
+              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
+              stayAwake
                 ? 'translate-x-4 bg-emerald-300'
                 : 'translate-x-0.5 bg-zinc-400'}"
             ></span>
@@ -523,6 +626,25 @@
           </button>
         </div>
       {/if}
+
+      {#if screenshotNotice}
+        <div
+          class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {screenshotNotice.tone ===
+          'success'
+            ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
+            : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
+          role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
+        >
+          <span class="truncate" title={screenshotNotice.path ?? screenshotNotice.text}>
+            {screenshotNotice.text}
+          </span>
+          {#if screenshotNotice.path}
+            <code class="hidden shrink-0 font-mono text-[11px] opacity-80 sm:inline">
+              {basename(screenshotNotice.path)}
+            </code>
+          {/if}
+        </div>
+      {/if}
     </div>
 
     <!-- Primary Action Bar -->
@@ -587,7 +709,9 @@
               ? 'Starting...'
               : recordEnabled
                 ? 'Start & Record'
-                : 'Start Mirror'}
+                : isCameraMode
+                  ? 'Start Camera'
+                  : 'Start Mirror'}
           </span>
         </button>
       {/if}

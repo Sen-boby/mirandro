@@ -6,15 +6,19 @@
   import TelemetryStrip from './lib/components/TelemetryStrip.svelte';
   import TabNav from './lib/components/TabNav.svelte';
   import ControlTab from './lib/components/ControlTab.svelte';
+  import AppsTab from './lib/components/AppsTab.svelte';
+  import FilesTab from './lib/components/FilesTab.svelte';
   import AdvancedTab from './lib/components/AdvancedTab.svelte';
-  import PlaceholderTab from './lib/components/PlaceholderTab.svelte';
   import type {
     AdbActionResult,
     AdbDevice,
     CustomQualityConfig,
     DependencyStatus,
     MirrorConfig,
+    MirrorMode,
     QualityPreset,
+    ScreenshotNotice,
+    ScreenshotResult,
     SessionSnapshot,
     TabId,
     TcpProbeResult,
@@ -51,12 +55,17 @@
   let customMaxSize = $state('1280');
   let customBitRate = $state('4M');
   let customMaxFps = $state('60');
+  let mirrorMode = $state<MirrorMode>('display');
   let turnScreenOff = $state(false);
   let stayAwake = $state(true);
   let audioEnabled = $state(true);
   let recordEnabled = $state(false);
   let defaultRecordDir = $state<string | null>(null);
   let customRecordDir = $state('');
+
+  // Quick screenshot feedback
+  let screenshotBusy = $state(false);
+  let screenshotNotice = $state<ScreenshotNotice | null>(null);
 
   // Session state
   let session = $state<SessionSnapshot>({
@@ -205,6 +214,10 @@
       parsedCustomQuality.error === null &&
       ((selectedDevice !== null && selectedDevice.state === 'device') ||
         (selectedDevice === null && hasDirectWifiTarget))
+  );
+
+  let canTakeScreenshot = $derived(
+    Boolean(deps?.adb_found && selectedDevice && selectedDevice.state === 'device')
   );
 
   let osName = $derived.by(() => {
@@ -422,19 +435,15 @@
     }
   }
 
-  async function handleStartMirror() {
-    sessionActionError = null;
-    if (!canStartMirror) {
-      return;
-    }
-
+  function buildMirrorConfig(): MirrorConfig {
     const customDirTrimmed = customRecordDir.trim();
-    const config: MirrorConfig = {
+    return {
       serial: selectedDevice ? selectedDevice.serial : null,
       wifi_host: selectedDevice ? null : wifiHost.trim() || null,
       wifi_port: selectedDevice ? null : parsedWifiPort,
       quality,
       custom_quality: quality === 'custom' ? parsedCustomQuality.config : null,
+      mirror_mode: mirrorMode,
       turn_screen_off: turnScreenOff,
       stay_awake: stayAwake,
       audio_enabled: audioEnabled,
@@ -442,6 +451,42 @@
       record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
     };
+  }
+
+  async function handleTakeScreenshot() {
+    if (!canTakeScreenshot || !selectedDevice || screenshotBusy) {
+      return;
+    }
+
+    screenshotBusy = true;
+    screenshotNotice = null;
+    try {
+      const result = await invoke<ScreenshotResult>('take_screenshot', {
+        serial: selectedDevice.serial,
+      });
+      const kb = Math.max(1, Math.round(result.bytes / 1024));
+      screenshotNotice = {
+        tone: 'success',
+        text: `${result.message} (${kb} KB)`,
+        path: result.path,
+      };
+    } catch (err) {
+      screenshotNotice = {
+        tone: 'error',
+        text: formatError(err),
+      };
+    } finally {
+      screenshotBusy = false;
+    }
+  }
+
+  async function handleStartMirror() {
+    sessionActionError = null;
+    if (!canStartMirror) {
+      return;
+    }
+
+    const config = buildMirrorConfig();
 
     sessionBusy = true;
     try {
@@ -544,12 +589,15 @@
       {selectedSerial}
       {devicesLoading}
       adbFound={Boolean(deps?.adb_found)}
+      {canTakeScreenshot}
+      {screenshotBusy}
       {session}
       {osName}
       onSelectSerial={(serial) => {
         selectedSerial = serial;
       }}
       onRefreshDevices={() => refreshDevices()}
+      onTakeScreenshot={handleTakeScreenshot}
     />
 
     <!-- Live Telemetry Strip -->
@@ -611,6 +659,7 @@
         {customBitRate}
         {customMaxFps}
         customValidationError={parsedCustomQuality.error}
+        {mirrorMode}
         {turnScreenOff}
         {stayAwake}
         {audioEnabled}
@@ -621,12 +670,18 @@
         {sessionActionError}
         {effectiveTargetLabel}
         {canStartMirror}
+        {canTakeScreenshot}
+        {screenshotBusy}
+        {screenshotNotice}
         onRefreshDevices={() => refreshDevices()}
         onSelectSerial={(serial) => {
           selectedSerial = serial;
         }}
         onSelectQuality={(preset) => {
           quality = preset;
+        }}
+        onSelectMirrorMode={(mode) => {
+          mirrorMode = mode;
         }}
         onChangeCustomMaxSize={(val) => {
           customMaxSize = val;
@@ -651,34 +706,25 @@
         }}
         onStartMirror={handleStartMirror}
         onStopMirror={handleStopMirror}
+        onTakeScreenshot={handleTakeScreenshot}
         onOpenAdvanced={() => {
           activeTab = 'advanced';
         }}
       />
     {:else if activeTab === 'apps'}
-      <PlaceholderTab
-        tabId="apps"
-        title="App Manager"
-        description="Inspect installed Android packages, launch apps directly on your device, and install APKs over ADB."
-        highlights={[
-          'Searchable user & system package list',
-          'One-click app launch & APK sideload',
-          'Force-stop & cache cleanup for user apps',
-          'Protected safety guardrails for critical packages',
-        ]}
-        footnote="Safety policy: com.tailscale.ipn is permanently protected and will never allow force-stop, clear data, or uninstall."
+      <AppsTab
+        {selectedDevice}
+        adbFound={Boolean(deps?.adb_found)}
+        scrcpyFound={Boolean(deps?.scrcpy_found)}
+        buildLaunchConfig={buildMirrorConfig}
       />
     {:else if activeTab === 'files'}
-      <PlaceholderTab
-        tabId="files"
-        title="File Transfer"
-        description="Browse device storage and transfer files between your computer and Android device over USB or Wi-Fi ADB."
-        highlights={[
-          'Quick browse for Downloads, DCIM, and Documents',
-          'Drag-and-drop push to /sdcard/Download',
-          'Pull screenshots and recordings to desktop',
-          'Bounded progress tracking with clean cancellation',
-        ]}
+      <FilesTab
+        {selectedDevice}
+        adbFound={Boolean(deps?.adb_found)}
+        {screenshotBusy}
+        {screenshotNotice}
+        onTakeScreenshot={handleTakeScreenshot}
       />
     {:else}
       <AdvancedTab
@@ -717,7 +763,7 @@
     {/if}
 
     <footer class="flex items-center justify-between pt-1 text-[11px] text-zinc-500">
-      <span>Phase 2 &middot; Telemetry, Tray &amp; Recording</span>
+      <span>Phase 3 &middot; Apps, Files, Screenshots &amp; Camera</span>
       {#if lastRefreshedAt}
         <span class="tabular-nums">Devices refreshed {lastRefreshedAt}</span>
       {/if}

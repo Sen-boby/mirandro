@@ -6,10 +6,13 @@
     selectedSerial: string | null;
     devicesLoading: boolean;
     adbFound: boolean;
+    canTakeScreenshot: boolean;
+    screenshotBusy: boolean;
     session: SessionSnapshot;
     osName: string;
     onSelectSerial: (serial: string | null) => void;
     onRefreshDevices: () => void;
+    onTakeScreenshot: () => void;
   }
 
   let {
@@ -17,10 +20,13 @@
     selectedSerial,
     devicesLoading,
     adbFound,
+    canTakeScreenshot,
+    screenshotBusy,
     session,
     osName,
     onSelectSerial,
     onRefreshDevices,
+    onTakeScreenshot,
   }: Props = $props();
 
   let isSessionActive = $derived(
@@ -128,6 +134,34 @@
             d="M4 4v5h5M20 20v-5h-5M5.64 18.36A9 9 0 0 0 19.5 14.5M18.36 5.64A9 9 0 0 0 4.5 9.5"
           />
         </svg>
+      </button>
+
+      <button
+        type="button"
+        onclick={onTakeScreenshot}
+        disabled={!canTakeScreenshot || screenshotBusy}
+        aria-label="Take screenshot"
+        title={canTakeScreenshot
+          ? 'Capture full-resolution PNG screenshot'
+          : 'Select an authorized ADB device to take a screenshot'}
+        class="inline-flex h-7 items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <svg
+          class="h-3.5 w-3.5 {screenshotBusy ? 'animate-pulse motion-reduce:animate-none text-emerald-300' : ''}"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M4 7h3l2-2h6l2 2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
+          />
+          <circle cx="12" cy="13" r="3.5" />
+        </svg>
+        <span class="hidden sm:inline">{screenshotBusy ? 'Saving...' : 'Shot'}</span>
       </button>
     </div>
 

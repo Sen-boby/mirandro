@@ -40,6 +40,8 @@ export interface AdbActionResult {
 
 export type QualityPreset = 'saver' | 'balanced' | 'sharp' | 'custom';
 
+export type MirrorMode = 'display' | 'camera_front' | 'camera_back';
+
 export interface CustomQualityConfig {
   max_size: number | null;
   video_bit_rate: string | null;
@@ -54,6 +56,7 @@ export interface MirrorConfig {
   wifi_port: number | null;
   quality: QualityPreset;
   custom_quality: CustomQualityConfig | null;
+  mirror_mode: MirrorMode;
   turn_screen_off: boolean;
   stay_awake: boolean;
   audio_enabled: boolean;
@@ -99,4 +102,33 @@ export interface WifiNotice {
   tone: 'success' | 'warning' | 'error';
   text: string;
   meta?: string;
+}
+
+export interface LaunchAppResult {
+  package_name: string;
+  target: string;
+  pid: number;
+  message: string;
+}
+
+export type FileTransferAction = 'install_apk' | 'push_file';
+
+export interface FileActionResult {
+  action: FileTransferAction;
+  success: boolean;
+  source_path: string;
+  destination: string | null;
+  message: string;
+}
+
+export interface ScreenshotResult {
+  path: string;
+  bytes: number;
+  message: string;
+}
+
+export interface ScreenshotNotice {
+  tone: 'success' | 'error';
+  text: string;
+  path?: string;
 }

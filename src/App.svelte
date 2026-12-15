@@ -20,8 +20,10 @@
   import type {
     AdbActionResult,
     AdbDevice,
+    CameraRotation,
     CustomQualityConfig,
     DependencyStatus,
+    DeviceBrightness,
     EnginePreference,
     EngineStatus,
     MirrorConfig,
@@ -115,9 +117,22 @@
   let stayAwake = $state(true);
   let audioEnabled = $state(true);
   let cameraAudio = $state(false);
+  let cameraRotation = $state<CameraRotation>(0);
+  let cameraFlip = $state(false);
+  let orientationBusy = $state(false);
   let recordEnabled = $state(false);
   let defaultRecordDir = $state<string | null>(null);
   let customRecordDir = $state('');
+
+  // Device screen brightness (Display mode when Turn screen off is OFF)
+  let deviceBrightness = $state<DeviceBrightness | null>(null);
+  let brightnessPercent = $state<number>(50);
+  let brightnessLoading = $state(false);
+  let brightnessUpdating = $state(false);
+  let brightnessError = $state<string | null>(null);
+  let brightnessDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  let brightnessFetchSeq = 0;
+  let brightnessWriteSeq = 0;
 
   // Quick screenshot feedback
   let defaultScreenshotsDir = $state<string | null>(null);
@@ -299,6 +314,10 @@
     Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
   );
 
+  let hasReadyDevice = $derived(
+    Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
+  );
+
   let osName = $derived.by(() => {
     switch (deps?.os) {
       case 'macos':
@@ -388,6 +407,55 @@
       })
       .catch(() => {
         // Silent background detection; ignore errors.
+      });
+  });
+
+  // Fetch current device brightness when a ready device is selected.
+  $effect(() => {
+    const readySerial =
+      adbAvailable && selectedDevice && selectedDevice.state === 'device'
+        ? selectedDevice.serial
+        : null;
+
+    if (brightnessDebounceTimer !== null) {
+      clearTimeout(brightnessDebounceTimer);
+      brightnessDebounceTimer = null;
+    }
+
+    const seq = ++brightnessFetchSeq;
+    brightnessWriteSeq += 1;
+    brightnessUpdating = false;
+
+    if (!readySerial) {
+      deviceBrightness = null;
+      brightnessLoading = false;
+      brightnessError = null;
+      return;
+    }
+
+    brightnessLoading = true;
+    brightnessError = null;
+
+    void invoke<DeviceBrightness>('get_device_brightness', { serial: readySerial })
+      .then((result) => {
+        if (seq !== brightnessFetchSeq) {
+          return;
+        }
+        deviceBrightness = result;
+        brightnessPercent = result.percent;
+        brightnessError = null;
+      })
+      .catch(() => {
+        if (seq !== brightnessFetchSeq) {
+          return;
+        }
+        deviceBrightness = null;
+        brightnessError = 'Brightness control is unavailable on this device.';
+      })
+      .finally(() => {
+        if (seq === brightnessFetchSeq) {
+          brightnessLoading = false;
+        }
       });
   });
 
@@ -688,6 +756,8 @@
       stay_awake: stayAwake,
       audio_enabled: audioEnabled,
       camera_audio: cameraAudio,
+      camera_rotation: cameraRotation,
+      camera_flip: cameraFlip,
       record_enabled: recordEnabled,
       record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
@@ -785,6 +855,132 @@
     }
   }
 
+  async function restartActiveCameraSessionIfNeeded() {
+    if (!isSessionActive || mirrorMode === 'display') {
+      return;
+    }
+    if (orientationBusy || sessionBusy) {
+      return;
+    }
+
+    orientationBusy = true;
+    sessionBusy = true;
+    sessionActionError = null;
+    try {
+      await invoke<SessionSnapshot>('stop_mirror');
+      const config = buildMirrorConfig();
+      const snapshot = await invoke<SessionSnapshot>('start_mirror', { config });
+      session = snapshot;
+    } catch (err) {
+      sessionActionError = formatError(err);
+    } finally {
+      sessionBusy = false;
+      orientationBusy = false;
+    }
+  }
+
+  function handleSelectCameraRotation(rotation: CameraRotation) {
+    if (orientationBusy || (isSessionActive && sessionBusy) || cameraRotation === rotation) {
+      return;
+    }
+    cameraRotation = rotation;
+    void restartActiveCameraSessionIfNeeded();
+  }
+
+  function handleToggleCameraFlip() {
+    if (orientationBusy || (isSessionActive && sessionBusy)) {
+      return;
+    }
+    cameraFlip = !cameraFlip;
+    void restartActiveCameraSessionIfNeeded();
+  }
+
+  function clearBrightnessDebounce() {
+    if (brightnessDebounceTimer !== null) {
+      clearTimeout(brightnessDebounceTimer);
+      brightnessDebounceTimer = null;
+    }
+  }
+
+  function handleChangeBrightness(nextPercent: number) {
+    if (!Number.isFinite(nextPercent)) {
+      return;
+    }
+    const clamped = Math.max(0, Math.min(100, Math.round(nextPercent)));
+    brightnessPercent = clamped;
+
+    if (!hasReadyDevice || !selectedDevice || turnScreenOff) {
+      return;
+    }
+
+    clearBrightnessDebounce();
+    brightnessError = null;
+
+    const targetSerial = selectedDevice.serial;
+    const knownMaxRaw = deviceBrightness?.maxRaw ?? null;
+    const writeSeq = ++brightnessWriteSeq;
+
+    brightnessDebounceTimer = setTimeout(() => {
+      brightnessDebounceTimer = null;
+      brightnessUpdating = true;
+
+      void invoke<DeviceBrightness>('set_device_brightness', {
+        serial: targetSerial,
+        percent: clamped,
+        maxRaw: knownMaxRaw,
+      })
+        .then((updated) => {
+          if (writeSeq !== brightnessWriteSeq || selectedDevice?.serial !== targetSerial) {
+            return;
+          }
+          deviceBrightness = updated;
+          brightnessPercent = updated.percent;
+          brightnessError = null;
+        })
+        .catch(() => {
+          if (writeSeq !== brightnessWriteSeq || selectedDevice?.serial !== targetSerial) {
+            return;
+          }
+          brightnessError = 'Unable to update brightness on this device.';
+        })
+        .finally(() => {
+          if (writeSeq === brightnessWriteSeq) {
+            brightnessUpdating = false;
+          }
+        });
+    }, 180);
+  }
+
+  async function handleSetBrightnessAuto() {
+    if (!hasReadyDevice || !selectedDevice || turnScreenOff || brightnessUpdating) {
+      return;
+    }
+
+    clearBrightnessDebounce();
+    const targetSerial = selectedDevice.serial;
+    const writeSeq = ++brightnessWriteSeq;
+    brightnessUpdating = true;
+    brightnessError = null;
+
+    try {
+      const updated = await invoke<DeviceBrightness>('set_device_brightness_auto', {
+        serial: targetSerial,
+      });
+      if (writeSeq === brightnessWriteSeq && selectedDevice?.serial === targetSerial) {
+        deviceBrightness = updated;
+        brightnessPercent = updated.percent;
+      }
+    } catch {
+      if (writeSeq === brightnessWriteSeq && selectedDevice?.serial === targetSerial) {
+        brightnessError = 'Unable to restore adaptive brightness on this device.';
+      }
+    } finally {
+      if (writeSeq === brightnessWriteSeq) {
+        brightnessUpdating = false;
+      }
+    }
+  }
+
   async function refreshAll() {
     await refreshDependencies();
     await loadEngineStatus();
@@ -869,6 +1065,7 @@
 
     return () => {
       disposed = true;
+      clearBrightnessDebounce();
       mediaQuery?.removeEventListener('change', handleColorSchemeChange);
       unlistenSession?.();
       unlistenTelemetry?.();
@@ -965,6 +1162,15 @@
           {stayAwake}
           {audioEnabled}
           {cameraAudio}
+          {cameraRotation}
+          {cameraFlip}
+          {orientationBusy}
+          {hasReadyDevice}
+          {deviceBrightness}
+          {brightnessPercent}
+          {brightnessLoading}
+          {brightnessUpdating}
+          {brightnessError}
           {recordEnabled}
           {effectiveRecordDir}
           {session}
@@ -999,6 +1205,9 @@
           }}
           onToggleTurnScreenOff={() => {
             turnScreenOff = !turnScreenOff;
+            if (turnScreenOff) {
+              clearBrightnessDebounce();
+            }
           }}
           onToggleStayAwake={() => {
             stayAwake = !stayAwake;
@@ -1009,6 +1218,10 @@
           onToggleCameraAudio={() => {
             cameraAudio = !cameraAudio;
           }}
+          onSelectCameraRotation={handleSelectCameraRotation}
+          onToggleCameraFlip={handleToggleCameraFlip}
+          onChangeBrightness={handleChangeBrightness}
+          onSetBrightnessAuto={handleSetBrightnessAuto}
           onToggleRecord={() => {
             recordEnabled = !recordEnabled;
           }}

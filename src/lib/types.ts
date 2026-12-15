@@ -59,6 +59,15 @@ export type QualityPreset = 'saver' | 'balanced' | 'sharp' | 'custom';
 
 export type MirrorMode = 'display' | 'camera_front' | 'camera_back';
 
+export type CameraRotation = 0 | 90 | 180 | 270;
+
+export interface DeviceBrightness {
+  percent: number;
+  raw: number;
+  maxRaw: number;
+  autoMode: boolean;
+}
+
 export interface CustomQualityConfig {
   max_size: number | null;
   video_bit_rate: string | null;
@@ -78,6 +87,8 @@ export interface MirrorConfig {
   stay_awake: boolean;
   audio_enabled: boolean;
   camera_audio: boolean;
+  camera_rotation: CameraRotation;
+  camera_flip: boolean;
   record_enabled: boolean;
   record_dir: string | null;
   record_path: string | null;

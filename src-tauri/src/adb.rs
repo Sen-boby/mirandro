@@ -13,6 +13,11 @@ const ADB_LIST_TIMEOUT: Duration = Duration::from_secs(6);
 const ADB_TCPIP_TIMEOUT: Duration = Duration::from_secs(10);
 const ADB_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 const ADB_WIFI_DETECT_TIMEOUT: Duration = Duration::from_secs(4);
+const ADB_BRIGHTNESS_TIMEOUT: Duration = Duration::from_secs(4);
+const MIN_BRIGHTNESS_SCALE: u32 = 100;
+const MAX_BRIGHTNESS_SCALE: u32 = 65_535;
+const DEFAULT_BRIGHTNESS_MAX_8BIT: u32 = 255;
+const FALLBACK_BRIGHTNESS_MAX_12BIT: u32 = 4095;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -55,6 +60,15 @@ pub struct AdbActionResult {
     pub message: String,
     pub target: Option<String>,
     pub probe: Option<TcpProbeResult>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceBrightness {
+    pub percent: u8,
+    pub raw: u32,
+    pub max_raw: u32,
+    pub auto_mode: bool,
 }
 
 pub fn validate_serial(serial: &str) -> Result<String, String> {
@@ -504,6 +518,199 @@ pub fn parse_getprop_wifi_ip(output: &str) -> Option<String> {
     parse_valid_wifi_ipv4(output)
 }
 
+pub fn parse_brightness_u32(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<u32>().ok()
+}
+
+pub fn clamp_max_brightness(value: u32) -> u32 {
+    value.clamp(MIN_BRIGHTNESS_SCALE, MAX_BRIGHTNESS_SCALE)
+}
+
+/// Parse integer maximum screen brightness from `dumpsys power` output.
+/// Ignores normalized float fields (e.g. `1.0`) and values below the minimum scale.
+pub fn parse_dumpsys_power_max_brightness(output: &str) -> Option<u32> {
+    const KEYS: [&str; 4] = [
+        "mscreenbrightnesssettingmaximum",
+        "screenbrightnesssettingmaximum",
+        "mscreenbrightnessrangemaximum",
+        "screenbrightnessrangemaximum",
+    ];
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=').or_else(|| line.split_once(':')) else {
+            continue;
+        };
+        let key_lower = lhs.trim().to_ascii_lowercase();
+        if !KEYS.iter().any(|k| key_lower.ends_with(k)) {
+            continue;
+        }
+        let token = rhs
+            .trim()
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';' || c == ')')
+            .next()
+            .unwrap_or("");
+        if let Some(val) = parse_brightness_u32(token) {
+            if val >= MIN_BRIGHTNESS_SCALE {
+                return Some(clamp_max_brightness(val));
+            }
+        }
+    }
+
+    None
+}
+
+/// Parse maximum screen brightness from `cat /sys/class/backlight/*/max_brightness`.
+pub fn parse_sysfs_max_brightness(output: &str) -> Option<u32> {
+    output
+        .lines()
+        .filter_map(parse_brightness_u32)
+        .filter(|&val| val >= MIN_BRIGHTNESS_SCALE)
+        .max()
+        .map(clamp_max_brightness)
+}
+
+/// Resolve the brightness scale from optional `dumpsys power` / sysfs outputs, falling back to
+/// `4095` if `current_raw > 255` (clamped if higher) or `255` otherwise.
+pub fn resolve_max_brightness(
+    dumpsys_output: Option<&str>,
+    sysfs_output: Option<&str>,
+    current_raw: u32,
+) -> u32 {
+    if let Some(max) = dumpsys_output.and_then(parse_dumpsys_power_max_brightness) {
+        return max;
+    }
+    if let Some(max) = sysfs_output.and_then(parse_sysfs_max_brightness) {
+        return max;
+    }
+    if current_raw > DEFAULT_BRIGHTNESS_MAX_8BIT {
+        clamp_max_brightness(current_raw.max(FALLBACK_BRIGHTNESS_MAX_12BIT))
+    } else {
+        DEFAULT_BRIGHTNESS_MAX_8BIT
+    }
+}
+
+pub fn brightness_raw_to_percent(raw: u32, max_raw: u32) -> u8 {
+    let scale = clamp_max_brightness(max_raw);
+    let clamped_raw = raw.min(scale);
+    let pct = ((clamped_raw as f64 / scale as f64) * 100.0).round() as u32;
+    pct.min(100) as u8
+}
+
+pub fn brightness_percent_to_raw(percent: u8, max_raw: u32) -> u32 {
+    let clean_pct = percent.min(100);
+    let scale = clamp_max_brightness(max_raw);
+    if clean_pct == 0 {
+        return 0;
+    }
+    let raw = ((clean_pct as f64 / 100.0) * scale as f64).round() as u32;
+    raw.clamp(1, scale)
+}
+
+fn probe_max_brightness_blocking(engine: &EngineState, serial: &str, current_raw: u32) -> u32 {
+    let dumpsys_out = engine
+        .run_adb(
+            &["-s", serial, "shell", "dumpsys", "power"],
+            ADB_BRIGHTNESS_TIMEOUT,
+        )
+        .ok()
+        .filter(|out| out.success)
+        .map(|out| out.stdout);
+
+    if let Some(max) = dumpsys_out
+        .as_deref()
+        .and_then(parse_dumpsys_power_max_brightness)
+    {
+        return max;
+    }
+
+    let sysfs_out = engine
+        .run_adb(
+            &[
+                "-s",
+                serial,
+                "shell",
+                "cat /sys/class/backlight/*/max_brightness 2>/dev/null",
+            ],
+            ADB_BRIGHTNESS_TIMEOUT,
+        )
+        .ok()
+        .map(|out| out.stdout);
+
+    resolve_max_brightness(dumpsys_out.as_deref(), sysfs_out.as_deref(), current_raw)
+}
+
+fn read_device_brightness_blocking(
+    engine: &EngineState,
+    serial: &str,
+    known_max_raw: Option<u32>,
+) -> Result<DeviceBrightness, String> {
+    let mode_out = engine.run_adb(
+        &[
+            "-s",
+            serial,
+            "shell",
+            "settings",
+            "get",
+            "system",
+            "screen_brightness_mode",
+        ],
+        ADB_BRIGHTNESS_TIMEOUT,
+    )?;
+    if !mode_out.success {
+        let details = combined_output(&mode_out);
+        return Err(if details.is_empty() {
+            "Failed to read device brightness mode.".to_string()
+        } else {
+            format!("Failed to read device brightness mode: {details}")
+        });
+    }
+    let auto_mode = parse_brightness_u32(&mode_out.stdout) == Some(1);
+
+    let level_out = engine.run_adb(
+        &[
+            "-s",
+            serial,
+            "shell",
+            "settings",
+            "get",
+            "system",
+            "screen_brightness",
+        ],
+        ADB_BRIGHTNESS_TIMEOUT,
+    )?;
+    if !level_out.success {
+        let details = combined_output(&level_out);
+        return Err(if details.is_empty() {
+            "Failed to read device brightness level.".to_string()
+        } else {
+            format!("Failed to read device brightness level: {details}")
+        });
+    }
+
+    let raw = parse_brightness_u32(&level_out.stdout)
+        .ok_or_else(|| "Device did not report a numeric screen brightness value.".to_string())?;
+    let max_raw = match known_max_raw {
+        Some(known) => clamp_max_brightness(known),
+        None => probe_max_brightness_blocking(engine, serial, raw),
+    };
+    let percent = brightness_raw_to_percent(raw, max_raw);
+
+    Ok(DeviceBrightness {
+        percent,
+        raw,
+        max_raw,
+        auto_mode,
+    })
+}
+
 #[tauri::command]
 pub async fn list_devices(engine: State<'_, EngineState>) -> Result<Vec<AdbDevice>, String> {
     let engine_state = engine.inner().clone();
@@ -681,12 +888,160 @@ pub async fn detect_device_wifi_ip(
     .map_err(|err| format!("Wi-Fi IP detection task failed: {err}"))?
 }
 
+#[tauri::command]
+pub async fn get_device_brightness(
+    engine: State<'_, EngineState>,
+    serial: String,
+) -> Result<DeviceBrightness, String> {
+    let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        read_device_brightness_blocking(&engine_state, &clean_serial, None)
+    })
+    .await
+    .map_err(|err| format!("Failed to read device brightness: {err}"))?
+}
+
+#[tauri::command]
+pub async fn set_device_brightness(
+    engine: State<'_, EngineState>,
+    serial: String,
+    percent: u8,
+    max_raw: Option<u32>,
+) -> Result<DeviceBrightness, String> {
+    let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let clean_percent = percent.min(100);
+        let effective_max = match max_raw {
+            Some(provided) => clamp_max_brightness(provided),
+            None => {
+                let current_raw = engine_state
+                    .run_adb(
+                        &[
+                            "-s",
+                            clean_serial.as_str(),
+                            "shell",
+                            "settings",
+                            "get",
+                            "system",
+                            "screen_brightness",
+                        ],
+                        ADB_BRIGHTNESS_TIMEOUT,
+                    )
+                    .ok()
+                    .filter(|out| out.success)
+                    .and_then(|out| parse_brightness_u32(&out.stdout))
+                    .unwrap_or(0);
+                probe_max_brightness_blocking(&engine_state, &clean_serial, current_raw)
+            }
+        };
+
+        let target_raw = brightness_percent_to_raw(clean_percent, effective_max);
+        let raw_str = target_raw.to_string();
+
+        let mode_out = engine_state.run_adb(
+            &[
+                "-s",
+                clean_serial.as_str(),
+                "shell",
+                "settings",
+                "put",
+                "system",
+                "screen_brightness_mode",
+                "0",
+            ],
+            ADB_BRIGHTNESS_TIMEOUT,
+        )?;
+        if !mode_out.success {
+            let details = combined_output(&mode_out);
+            return Err(if details.is_empty() {
+                "Failed to switch device to manual brightness mode.".to_string()
+            } else {
+                format!("Failed to switch device to manual brightness mode: {details}")
+            });
+        }
+
+        let level_out = engine_state.run_adb(
+            &[
+                "-s",
+                clean_serial.as_str(),
+                "shell",
+                "settings",
+                "put",
+                "system",
+                "screen_brightness",
+                raw_str.as_str(),
+            ],
+            ADB_BRIGHTNESS_TIMEOUT,
+        )?;
+        if !level_out.success {
+            let details = combined_output(&level_out);
+            return Err(if details.is_empty() {
+                "Failed to update device brightness.".to_string()
+            } else {
+                format!("Failed to update device brightness: {details}")
+            });
+        }
+
+        Ok(DeviceBrightness {
+            percent: clean_percent,
+            raw: target_raw,
+            max_raw: effective_max,
+            auto_mode: false,
+        })
+    })
+    .await
+    .map_err(|err| format!("Failed to set device brightness: {err}"))?
+}
+
+#[tauri::command]
+pub async fn set_device_brightness_auto(
+    engine: State<'_, EngineState>,
+    serial: String,
+) -> Result<DeviceBrightness, String> {
+    let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let mode_out = engine_state.run_adb(
+            &[
+                "-s",
+                clean_serial.as_str(),
+                "shell",
+                "settings",
+                "put",
+                "system",
+                "screen_brightness_mode",
+                "1",
+            ],
+            ADB_BRIGHTNESS_TIMEOUT,
+        )?;
+        if !mode_out.success {
+            let details = combined_output(&mode_out);
+            return Err(if details.is_empty() {
+                "Failed to enable adaptive brightness.".to_string()
+            } else {
+                format!("Failed to enable adaptive brightness: {details}")
+            });
+        }
+
+        read_device_brightness_blocking(&engine_state, &clean_serial, None)
+    })
+    .await
+    .map_err(|err| format!("Failed to enable adaptive brightness: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
+        brightness_percent_to_raw, brightness_raw_to_percent, clamp_max_brightness,
         classify_connect_error, format_wifi_target, parse_adb_connect_output, parse_adb_devices,
-        parse_getprop_wifi_ip, parse_ip_addr_wlan0, parse_ip_route_wifi_ip, probe_tcp_blocking,
-        split_host_port, AdbDevice, DeviceTransport, TcpProbeStatus,
+        parse_dumpsys_power_max_brightness, parse_getprop_wifi_ip, parse_ip_addr_wlan0,
+        parse_ip_route_wifi_ip, parse_sysfs_max_brightness, probe_tcp_blocking,
+        resolve_max_brightness, split_host_port, AdbDevice, DeviceTransport, TcpProbeStatus,
     };
     use crate::process::CommandOutput;
     use std::io;
@@ -903,5 +1258,71 @@ NOPERM0002             no permissions (missing udev rules?) usb:1-4 transport_id
         assert_eq!(parse_getprop_wifi_ip("169.254.22.3\n"), None);
         assert_eq!(parse_getprop_wifi_ip("127.0.0.1\n"), None);
         assert_eq!(parse_getprop_wifi_ip("\n"), None);
+    }
+
+    #[test]
+    fn parses_dumpsys_power_and_sysfs_max_brightness_scales() {
+        let dumpsys_255 = "\
+POWER MANAGER (dumpsys power)\r\n\
+  mScreenBrightnessSettingMinimum=1\r\n\
+  mScreenBrightnessSettingMaximum=255\r\n\
+  mScreenBrightnessSettingDefault=102\r\n";
+        assert_eq!(parse_dumpsys_power_max_brightness(dumpsys_255), Some(255));
+
+        let dumpsys_4095 = "\
+  screenBrightnessSettingMinimum=1\n\
+  screenBrightnessSettingMaximum=4095\n";
+        assert_eq!(parse_dumpsys_power_max_brightness(dumpsys_4095), Some(4095));
+
+        let dumpsys_float_ignored = "\
+  mScreenBrightnessSettingMaximumFloat=1.0\n\
+  mScreenBrightnessSettingMaximum=1\n";
+        assert_eq!(
+            parse_dumpsys_power_max_brightness(dumpsys_float_ignored),
+            None
+        );
+
+        let sysfs_4095 = "255\n4095\n";
+        assert_eq!(parse_sysfs_max_brightness(sysfs_4095), Some(4095));
+        assert_eq!(parse_sysfs_max_brightness("255\r\n"), Some(255));
+        assert_eq!(
+            parse_sysfs_max_brightness("cat: /sys/class/backlight/*/max_brightness: No such file\n"),
+            None
+        );
+
+        assert_eq!(resolve_max_brightness(Some(dumpsys_255), None, 128), 255);
+        assert_eq!(resolve_max_brightness(None, Some(sysfs_4095), 512), 4095);
+        assert_eq!(resolve_max_brightness(None, None, 180), 255);
+        assert_eq!(resolve_max_brightness(None, None, 1200), 4095);
+        assert_eq!(clamp_max_brightness(10), 100);
+        assert_eq!(clamp_max_brightness(99_999), 65_535);
+    }
+
+    #[test]
+    fn converts_brightness_percent_and_raw_across_scales_with_clamping() {
+        // 8-bit scale (255)
+        assert_eq!(brightness_percent_to_raw(0, 255), 0);
+        assert_eq!(brightness_percent_to_raw(1, 255), 3);
+        assert_eq!(brightness_percent_to_raw(50, 255), 128);
+        assert_eq!(brightness_percent_to_raw(100, 255), 255);
+        assert_eq!(brightness_percent_to_raw(150, 255), 255);
+
+        assert_eq!(brightness_raw_to_percent(0, 255), 0);
+        assert_eq!(brightness_raw_to_percent(128, 255), 50);
+        assert_eq!(brightness_raw_to_percent(255, 255), 100);
+        assert_eq!(brightness_raw_to_percent(400, 255), 100);
+
+        // 12-bit scale (4095)
+        assert_eq!(brightness_percent_to_raw(0, 4095), 0);
+        assert_eq!(brightness_percent_to_raw(50, 4095), 2048);
+        assert_eq!(brightness_percent_to_raw(100, 4095), 4095);
+
+        assert_eq!(brightness_raw_to_percent(0, 4095), 0);
+        assert_eq!(brightness_raw_to_percent(2048, 4095), 50);
+        assert_eq!(brightness_raw_to_percent(4095, 4095), 100);
+        assert_eq!(brightness_raw_to_percent(5000, 4095), 100);
+
+        // Non-zero percent guarantees at least raw 1 even on minimum clamped scale
+        assert_eq!(brightness_percent_to_raw(1, 100), 1);
     }
 }

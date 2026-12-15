@@ -1,6 +1,8 @@
 <script lang="ts">
   import type {
     AdbDevice,
+    CameraRotation,
+    DeviceBrightness,
     MirrorMode,
     QualityPreset,
     ScreenshotNotice,
@@ -23,6 +25,15 @@
     stayAwake: boolean;
     audioEnabled: boolean;
     cameraAudio: boolean;
+    cameraRotation: CameraRotation;
+    cameraFlip: boolean;
+    orientationBusy: boolean;
+    hasReadyDevice: boolean;
+    deviceBrightness: DeviceBrightness | null;
+    brightnessPercent: number;
+    brightnessLoading: boolean;
+    brightnessUpdating: boolean;
+    brightnessError: string | null;
     recordEnabled: boolean;
     effectiveRecordDir: string | null;
     session: SessionSnapshot;
@@ -47,6 +58,10 @@
     onToggleStayAwake: () => void;
     onToggleAudio: () => void;
     onToggleCameraAudio: () => void;
+    onSelectCameraRotation: (rotation: CameraRotation) => void;
+    onToggleCameraFlip: () => void;
+    onChangeBrightness: (percent: number) => void;
+    onSetBrightnessAuto: () => void;
     onToggleRecord: () => void;
     onStartMirror: () => void;
     onStopMirror: () => void;
@@ -71,6 +86,15 @@
     stayAwake,
     audioEnabled,
     cameraAudio,
+    cameraRotation,
+    cameraFlip,
+    orientationBusy,
+    hasReadyDevice,
+    deviceBrightness,
+    brightnessPercent,
+    brightnessLoading,
+    brightnessUpdating,
+    brightnessError,
     recordEnabled,
     effectiveRecordDir,
     session,
@@ -95,6 +119,10 @@
     onToggleStayAwake,
     onToggleAudio,
     onToggleCameraAudio,
+    onSelectCameraRotation,
+    onToggleCameraFlip,
+    onChangeBrightness,
+    onSetBrightnessAuto,
     onToggleRecord,
     onStartMirror,
     onStopMirror,
@@ -128,10 +156,68 @@
     { id: 'camera_back', label: 'Back Camera', detail: 'Android 12+' },
   ];
 
+  const CAMERA_ROTATIONS: CameraRotation[] = [0, 90, 180, 270];
+
   let isSessionActive = $derived(
     session.status === 'connecting' || session.status === 'live'
   );
   let isCameraMode = $derived(mirrorMode !== 'display');
+  let orientationControlsDisabled = $derived(
+    orientationBusy || (isSessionActive && sessionBusy)
+  );
+  let brightnessDisabled = $derived(turnScreenOff || !hasReadyDevice || brightnessLoading);
+  let brightnessAutoActive = $derived(Boolean(deviceBrightness?.autoMode));
+  let brightnessInputDraft = $state<string | null>(null);
+
+  let brightnessNumericValue = $derived(
+    brightnessInputDraft !== null ? brightnessInputDraft : String(brightnessPercent)
+  );
+
+  function handleCameraRotationKeydown(event: KeyboardEvent, current: CameraRotation) {
+    if (orientationControlsDisabled) {
+      return;
+    }
+    const idx = CAMERA_ROTATIONS.indexOf(current);
+    if (idx < 0) {
+      return;
+    }
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const next = CAMERA_ROTATIONS[(idx + 1) % CAMERA_ROTATIONS.length];
+      onSelectCameraRotation(next);
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prev =
+        CAMERA_ROTATIONS[(idx - 1 + CAMERA_ROTATIONS.length) % CAMERA_ROTATIONS.length];
+      onSelectCameraRotation(prev);
+    }
+  }
+
+  function handleBrightnessRangeInput(event: Event) {
+    const raw = (event.currentTarget as HTMLInputElement).value;
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) {
+      brightnessInputDraft = null;
+      onChangeBrightness(parsed);
+    }
+  }
+
+  function handleBrightnessNumberInput(event: Event) {
+    const raw = (event.currentTarget as HTMLInputElement).value;
+    brightnessInputDraft = raw;
+    if (raw.trim() === '') {
+      return;
+    }
+    const parsed = Number.parseInt(raw, 10);
+    if (Number.isFinite(parsed)) {
+      const clamped = Math.max(0, Math.min(100, parsed));
+      onChangeBrightness(clamped);
+    }
+  }
+
+  function handleBrightnessNumberBlur() {
+    brightnessInputDraft = null;
+  }
 
   function deviceStateBadge(state: string): { label: string; classes: string; dot: string } {
     switch (state) {
@@ -565,6 +651,73 @@
     </div>
 
     {#if isCameraMode}
+      <div
+        class="flex flex-wrap items-center justify-between gap-3 rounded-md border border-line-subtle bg-window px-3 py-2.5"
+      >
+        <div class="min-w-0">
+          <span
+            id="camera-orientation-label"
+            class="block text-[13px] font-medium text-ink-primary"
+          >
+            Camera Orientation
+          </span>
+          <span class="block text-[11.5px] text-ink-secondary">
+            {orientationBusy
+              ? 'Applying orientation to active camera stream...'
+              : 'Adjust if vertical phone holding looks sideways.'}
+          </span>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2">
+          <div
+            class="ui-segment-track"
+            role="radiogroup"
+            aria-labelledby="camera-orientation-label"
+          >
+            {#each CAMERA_ROTATIONS as deg (deg)}
+              {@const active = cameraRotation === deg}
+              <button
+                type="button"
+                role="radio"
+                aria-checked={active}
+                aria-label={`Rotate camera ${deg} degrees`}
+                disabled={orientationControlsDisabled}
+                onclick={() => onSelectCameraRotation(deg)}
+                onkeydown={(e) => handleCameraRotationKeydown(e, deg)}
+                class="ui-segment-btn min-w-[42px] px-2 py-1 font-mono text-[12px] tabular-nums"
+              >
+                {deg}&deg;
+              </button>
+            {/each}
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={cameraFlip}
+            aria-label="Flip camera horizontally"
+            disabled={orientationControlsDisabled}
+            onclick={onToggleCameraFlip}
+            class="ui-toggle-chip"
+          >
+            <svg
+              class="h-3.5 w-3.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M12 4v16M8 7l-4 5 4 5M16 7l4 5-4 5"
+              />
+            </svg>
+            <span>Flip</span>
+          </button>
+        </div>
+      </div>
+
       <button
         type="button"
         role="switch"
@@ -583,6 +736,90 @@
           <span class="ui-switch-thumb"></span>
         </span>
       </button>
+    {:else}
+      <div
+        class="flex flex-col gap-2 rounded-md border border-line-subtle bg-window px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+      >
+        <div class="min-w-0 shrink-0">
+          <label
+            for="device-brightness-range"
+            class="block text-[13px] font-medium text-ink-primary"
+          >
+            Device Brightness
+          </label>
+          <span
+            class="block text-[11.5px] {brightnessError && !turnScreenOff && hasReadyDevice
+              ? 'text-warn'
+              : 'text-ink-secondary'}"
+          >
+            {#if turnScreenOff}
+              Disabled while Turn screen off is enabled.
+            {:else if !hasReadyDevice}
+              Select a ready device to adjust brightness.
+            {:else if brightnessLoading}
+              Reading device brightness...
+            {:else if brightnessError}
+              {brightnessError}
+            {:else if brightnessUpdating}
+              Updating brightness...
+            {:else if brightnessAutoActive}
+              Adaptive brightness active
+            {:else}
+              Manual brightness
+            {/if}
+          </span>
+        </div>
+
+        <div class="flex min-w-0 flex-1 items-center gap-2.5 sm:max-w-[360px]">
+          <input
+            id="device-brightness-range"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value={brightnessPercent}
+            aria-valuetext={`${brightnessPercent}%`}
+            disabled={brightnessDisabled}
+            oninput={handleBrightnessRangeInput}
+            style={`--range-pct: ${brightnessPercent}%`}
+            class="ui-range min-w-0 flex-1"
+          />
+
+          <div class="flex shrink-0 items-center gap-1">
+            <input
+              id="device-brightness-number"
+              type="number"
+              min="0"
+              max="100"
+              step="1"
+              inputmode="numeric"
+              aria-label="Device brightness percentage"
+              value={brightnessNumericValue}
+              disabled={brightnessDisabled}
+              oninput={handleBrightnessNumberInput}
+              onblur={handleBrightnessNumberBlur}
+              class="ui-input h-[30px] w-[58px] px-2 text-right font-mono text-[12px] tabular-nums"
+            />
+            <label
+              for="device-brightness-number"
+              class="select-none font-mono text-[12px] font-medium text-ink-secondary tabular-nums"
+            >
+              %
+            </label>
+          </div>
+
+          <button
+            type="button"
+            aria-pressed={brightnessAutoActive}
+            aria-label="Enable adaptive brightness"
+            disabled={brightnessDisabled || brightnessUpdating}
+            onclick={onSetBrightnessAuto}
+            class="ui-toggle-chip shrink-0"
+          >
+            Auto
+          </button>
+        </div>
+      </div>
     {/if}
 
     <!-- Recording Status Line -->

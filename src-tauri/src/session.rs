@@ -96,6 +96,10 @@ pub struct MirrorConfig {
     #[serde(default)]
     pub camera_audio: bool,
     #[serde(default)]
+    pub camera_rotation: u16,
+    #[serde(default)]
+    pub camera_flip: bool,
+    #[serde(default)]
     pub record_enabled: bool,
     #[serde(default)]
     pub record_dir: Option<String>,
@@ -452,12 +456,30 @@ pub(crate) fn resolve_target(config: &MirrorConfig) -> Result<ResolvedTarget, St
     }
 }
 
+pub(crate) fn sanitize_camera_rotation(rotation: u16) -> u16 {
+    match rotation {
+        0 | 90 | 180 | 270 => rotation,
+        _ => 0,
+    }
+}
+
+pub(crate) fn build_camera_orientation_arg(rotation: u16, flip: bool) -> Option<String> {
+    let clean = sanitize_camera_rotation(rotation);
+    if flip {
+        Some(format!("--capture-orientation=flip{clean}"))
+    } else if clean != 0 {
+        Some(format!("--capture-orientation={clean}"))
+    } else {
+        None
+    }
+}
+
 /// Build validated CLI arguments for `scrcpy` from a `MirrorConfig`.
 pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
     let target = resolve_target(config)?;
     let quality_flags = build_quality_args(config.quality, config.custom_quality.as_ref())?;
 
-    let mut args = Vec::with_capacity(16);
+    let mut args = Vec::with_capacity(17);
     args.push(target.flag);
 
     match config.mirror_mode {
@@ -469,6 +491,14 @@ pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
         MirrorMode::CameraBack => {
             args.push("--video-source=camera".to_string());
             args.push("--camera-facing=back".to_string());
+        }
+    }
+
+    if config.mirror_mode.is_camera() {
+        if let Some(orientation_arg) =
+            build_camera_orientation_arg(config.camera_rotation, config.camera_flip)
+        {
+            args.push(orientation_arg);
         }
     }
 
@@ -1287,6 +1317,8 @@ mod tests {
             stay_awake: false,
             audio_enabled: true,
             camera_audio: false,
+            camera_rotation: 0,
+            camera_flip: false,
             record_enabled: false,
             record_dir: None,
             record_path: None,
@@ -1623,7 +1655,7 @@ mod tests {
     }
 
     #[test]
-    fn defaults_camera_audio_to_false_when_omitted_in_json() {
+    fn defaults_camera_audio_and_orientation_when_omitted_in_json() {
         let json = r#"{
             "serial": "DEV00123456",
             "wifi_host": null,
@@ -1636,8 +1668,93 @@ mod tests {
         }"#;
         let parsed: MirrorConfig = serde_json::from_str(json).expect("deserializes MirrorConfig");
         assert!(!parsed.camera_audio);
+        assert_eq!(parsed.camera_rotation, 0);
+        assert!(!parsed.camera_flip);
         let args = build_scrcpy_args(&parsed).expect("builds camera args");
         assert!(args.iter().any(|a| a == "--no-audio"));
+        assert!(!args
+            .iter()
+            .any(|a| a.starts_with("--capture-orientation=")));
+    }
+
+    #[test]
+    fn builds_camera_orientation_flags_for_rotation_flip_and_sanitizes_invalid_values() {
+        let rot90 = MirrorConfig {
+            mirror_mode: MirrorMode::CameraFront,
+            camera_rotation: 90,
+            camera_flip: false,
+            ..base_config()
+        };
+        let rot90_args = build_scrcpy_args(&rot90).expect("valid 90 deg camera config");
+        assert!(rot90_args.iter().any(|a| a == "--capture-orientation=90"));
+
+        let rot180 = MirrorConfig {
+            mirror_mode: MirrorMode::CameraBack,
+            camera_rotation: 180,
+            camera_flip: false,
+            ..base_config()
+        };
+        let rot180_args = build_scrcpy_args(&rot180).expect("valid 180 deg camera config");
+        assert!(rot180_args.iter().any(|a| a == "--capture-orientation=180"));
+
+        let rot270_flip = MirrorConfig {
+            mirror_mode: MirrorMode::CameraFront,
+            camera_rotation: 270,
+            camera_flip: true,
+            ..base_config()
+        };
+        let rot270_flip_args =
+            build_scrcpy_args(&rot270_flip).expect("valid 270 deg flipped camera config");
+        assert!(rot270_flip_args
+            .iter()
+            .any(|a| a == "--capture-orientation=flip270"));
+
+        let flip_only = MirrorConfig {
+            mirror_mode: MirrorMode::CameraFront,
+            camera_rotation: 0,
+            camera_flip: true,
+            ..base_config()
+        };
+        let flip_only_args = build_scrcpy_args(&flip_only).expect("valid flip0 camera config");
+        assert!(flip_only_args
+            .iter()
+            .any(|a| a == "--capture-orientation=flip0"));
+
+        let invalid_rot = MirrorConfig {
+            mirror_mode: MirrorMode::CameraBack,
+            camera_rotation: 45,
+            camera_flip: false,
+            ..base_config()
+        };
+        let invalid_rot_args =
+            build_scrcpy_args(&invalid_rot).expect("invalid rotation falls back to 0");
+        assert!(!invalid_rot_args
+            .iter()
+            .any(|a| a.starts_with("--capture-orientation=")));
+
+        let invalid_rot_with_flip = MirrorConfig {
+            mirror_mode: MirrorMode::CameraBack,
+            camera_rotation: 135,
+            camera_flip: true,
+            ..base_config()
+        };
+        let invalid_rot_flip_args = build_scrcpy_args(&invalid_rot_with_flip)
+            .expect("invalid rotation with flip falls back to flip0");
+        assert!(invalid_rot_flip_args
+            .iter()
+            .any(|a| a == "--capture-orientation=flip0"));
+
+        let display_mode = MirrorConfig {
+            mirror_mode: MirrorMode::Display,
+            camera_rotation: 90,
+            camera_flip: true,
+            ..base_config()
+        };
+        let display_args =
+            build_scrcpy_args(&display_mode).expect("display mode ignores camera orientation");
+        assert!(!display_args
+            .iter()
+            .any(|a| a.starts_with("--capture-orientation=")));
     }
 
     #[test]

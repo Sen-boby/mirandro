@@ -342,6 +342,8 @@ mod tests {
             stay_awake: true,
             audio_enabled: true,
             camera_audio: false,
+            camera_rotation: 0,
+            camera_flip: false,
             record_enabled: false,
             record_dir: None,
             record_path: None,

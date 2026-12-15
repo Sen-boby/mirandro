@@ -1,71 +1,109 @@
 # Mirandro
 
-Mirandro is a lightweight, native SwiftUI macOS GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy). Built with pure Swift and no Electron or Xcode project overhead, it turns `scrcpy` and `adb` into a calm, menu-bar-ready desktop companion for mirroring, controlling, and managing Android devices over USB, Wi-Fi, or Tailscale.
+Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy) and `adb`, built with **Tauri v2 (Rust)** and **Svelte 5 + TypeScript + Tailwind CSS**. From a single unified codebase for **Windows, Linux, and macOS**, it provides a calm desktop interface for mirroring, controlling, recording, and managing Android devices over USB or Wi-Fi.
 
-![Mirandro Control Tab](docs/screenshot-control.png)
+> **Looking for v1.0?** The original macOS-only SwiftUI v1.0 codebase is archived on the [`v1-macos-swift`](../../tree/v1-macos-swift) branch.
 
 ## Key Features
 
-- **USB & Wi-Fi First, Optional Tailscale Mode:** Connect immediately over USB or wireless ADB on your local network, with an optional Tailscale mode for remote access.
-- **Menu Bar Hybrid Control:** Start/stop mirroring, take screenshots, and glance at live device status directly from the macOS menu bar or the main window.
-- **Real-Time Telemetry:** Live FPS, network ping, battery level, charging state, and device temperature readouts.
-- **Graceful Screen Recording:** Record device sessions cleanly with safe termination (`SIGTERM` before `SIGKILL`) so video files finalize properly.
-- **One-Click Screenshots:** Capture full-resolution Android screenshots directly to your Mac.
-- **Drag-and-Drop APK & File Push:** Drop `.apk` files to install them or any other file to push it straight to the device.
-- **Virtual Display App Launcher:** Launch individual Android apps into their own virtual display window without waking or disturbing the main phone screen.
-- **Camera Mirroring:** Stream your Android device's front or rear camera directly to your Mac via `scrcpy`.
-- **Codec & Buffer Tuning:** Configurable H.265 (HEVC) encoding, bitrate, resolution, FPS caps, and video/audio buffering options.
-- **Sleep/Wake Auto-Reconnect:** Automatically recovers dropped sessions after macOS sleep/wake or transient network interruptions while respecting intentional stops.
+- **USB & Wi-Fi ADB Discovery with Pre-Flight TCP Probe:** Automatically discovers USB and wireless ADB targets, supports quick Wi-Fi pairing/connect workflows, and runs a fast TCP reachability check before starting a session.
+- **Quality Presets:** Switch cleanly between **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), and **Custom** limits (max size, video bitrate, and max FPS).
+- **Live Telemetry:** Real-time readouts for FPS, network ping, battery level, charging state, and device temperature.
+- **System Tray:** Native tray menu showing live session status with quick window toggle and Start/Stop Mirror actions.
+- **Graceful Screen Recording (`.mkv`):** Record mirroring sessions to `.mkv` files with graceful process termination so video containers finalize cleanly without corruption.
+- **Virtual Display App Launcher:** Launch individual Android apps into dedicated virtual display windows without waking or interrupting the main device screen.
+- **Drag-and-Drop APK & File Push:** Drop `.apk` files onto the app to install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
+- **One-Click Screenshots with Open Folder Reveal:** Capture full-resolution PNG screenshots directly to your computer and jump straight to the saved file in Finder, File Explorer, or your Linux file manager.
+- **Camera Mirroring:** Stream your Android device's front or rear camera directly to your desktop via `scrcpy`.
 
-## Prerequisites
+## Prerequisites (`scrcpy` & `adb`)
 
-- **macOS 14.0 (Sonoma) or later** — builds as a macOS Universal Binary (Apple Silicon `arm64` & Intel `x86_64`).
-- **Xcode Command Line Tools:**
+Mirandro does **not** bundle `scrcpy` or `adb` — install them separately and make sure they are available on your `PATH`.
+
+### macOS
+
+```bash
+brew install scrcpy
+```
+
+*(Homebrew installs `scrcpy` alongside `adb` via `android-platform-tools`.)*
+
+### Windows
+
+```powershell
+winget install Genymobile.scrcpy
+```
+
+Alternatively, install via [Scoop](https://scoop.sh/) (`scoop install scrcpy`) or download the official [scrcpy Windows release zip](https://github.com/Genymobile/scrcpy/releases) and add its folder to your `PATH` (Windows builds of `scrcpy` include `adb.exe`).
+
+### Linux
+
+- **Debian / Ubuntu:**
   ```bash
-  xcode-select --install
+  sudo apt install scrcpy adb
   ```
-- **`scrcpy` and `adb` via Homebrew** (verified with `scrcpy 5.0.1+`):
+- **Arch Linux:**
   ```bash
-  brew install scrcpy
+  sudo pacman -S scrcpy android-tools
+  ```
+- **Fedora:**
+  ```bash
+  sudo dnf install scrcpy android-tools
   ```
 
-## Build & Install
+## Build from Source
+
+### Build Requirements
+
+- **Node.js 20+** and **npm**
+- **Rust (stable)** via [rustup](https://rustup.rs/)
+- **Platform build tools:**
+  - **macOS:** Xcode Command Line Tools (`xcode-select --install`)
+  - **Windows:** Microsoft C++ Build Tools & WebView2 (pre-installed on Windows 10/11)
+  - **Linux (Debian / Ubuntu):**
+    ```bash
+    sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
+      libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+    ```
+
+### Run & Bundle
 
 ```bash
 git clone https://github.com/<your-username>/mirandro.git
 cd mirandro
-./scripts/build_app.sh --install
+npm install
 ```
 
-This compiles `dist/Mirandro.app` as a Universal Binary, ad-hoc signs it, copies it to `/Applications/Mirandro.app`, and symlinks the optional `mirandro` CLI helper to `~/.local/bin/mirandro`.
-
-For faster local iteration on your current Mac architecture only, you can run:
+Start in development mode:
 
 ```bash
-./scripts/build_app.sh --fast
+npm run tauri dev
 ```
 
-## Important macOS Notes
+Build a production installer/bundle for your current OS:
 
-### Unsigned / Ad-hoc Build (Gatekeeper)
+```bash
+npm run tauri build
+```
 
-Mirandro is ad-hoc signed and not notarized with an Apple Developer ID. **Building from source** with `./scripts/build_app.sh --install` is the recommended way to install it.
+## Platform Notes
 
-If you download a prebuilt unsigned copy and macOS Gatekeeper blocks it on first launch:
-1. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Mirandro notice; or
-2. Clear the quarantine attribute from Terminal:
+### macOS Unsigned App (Gatekeeper)
+
+Prebuilt macOS beta releases are currently unsigned and not notarized with an Apple Developer ID. If macOS Gatekeeper blocks the app on first launch:
+
+1. Clear the quarantine attribute from Terminal:
    ```bash
    xattr -cr /Applications/Mirandro.app
    ```
+2. Or open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Mirandro notice.
 
-### Wi-Fi Mode (Local Network Permission)
-
-On macOS 15 (Sequoia) and later, connecting to an Android device over Wi-Fi requires Local Network access. If you encounter `No route to host` when connecting over Wi-Fi, enable Mirandro under **System Settings > Privacy & Security > Local Network** and restart the app.
+On macOS 15 (Sequoia) and later, Wi-Fi ADB also requires Local Network permission (**System Settings > Privacy & Security > Local Network**).
 
 ## Credits & Licensing
 
-Mirandro is an independent third-party GUI and does **not** bundle `scrcpy` or `adb`. You install and update those tools separately on your machine.
+Mirandro is an independent third-party GUI and does **not** bundle `scrcpy` or `adb`.
 
 - **Mirandro:** Licensed under the [MIT License](LICENSE).
 - **scrcpy:** Created by Genymobile ([https://github.com/Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)), licensed under the Apache License 2.0.
-- **Ubuntu Font Family:** Bundled for UI typography under the Ubuntu Font Licence 1.0 — see [Resources/Fonts/UBUNTU-FONT-LICENCE.txt](Resources/Fonts/UBUNTU-FONT-LICENCE.txt).
+- **Ubuntu Font Family:** Optional typography assets under the Ubuntu Font Licence 1.0 — see [Resources/Fonts/UBUNTU-FONT-LICENCE.txt](Resources/Fonts/UBUNTU-FONT-LICENCE.txt).

@@ -64,8 +64,13 @@
   let customRecordDir = $state('');
 
   // Quick screenshot feedback
+  let defaultScreenshotsDir = $state<string | null>(null);
+  let lastScreenshotPath = $state<string | null>(null);
   let screenshotBusy = $state(false);
   let screenshotNotice = $state<ScreenshotNotice | null>(null);
+  let openingFolder = $state(false);
+  let screenshotOpenError = $state<string | null>(null);
+  let recordOpenError = $state<string | null>(null);
 
   // Session state
   let session = $state<SessionSnapshot>({
@@ -460,10 +465,12 @@
 
     screenshotBusy = true;
     screenshotNotice = null;
+    screenshotOpenError = null;
     try {
       const result = await invoke<ScreenshotResult>('take_screenshot', {
         serial: selectedDevice.serial,
       });
+      lastScreenshotPath = result.path;
       const kb = Math.max(1, Math.round(result.bytes / 1024));
       screenshotNotice = {
         tone: 'success',
@@ -477,6 +484,36 @@
       };
     } finally {
       screenshotBusy = false;
+    }
+  }
+
+  async function handleRevealInFileManager(
+    targetPath: string,
+    scope: 'screenshot' | 'recording'
+  ) {
+    const trimmed = targetPath.trim();
+    if (!trimmed || openingFolder) {
+      return;
+    }
+
+    openingFolder = true;
+    if (scope === 'screenshot') {
+      screenshotOpenError = null;
+    } else {
+      recordOpenError = null;
+    }
+
+    try {
+      await invoke('reveal_in_file_manager', { targetPath: trimmed });
+    } catch (err) {
+      const msg = formatError(err);
+      if (scope === 'screenshot') {
+        screenshotOpenError = msg;
+      } else {
+        recordOpenError = msg;
+      }
+    } finally {
+      openingFolder = false;
     }
   }
 
@@ -566,6 +603,12 @@
 
       try {
         defaultRecordDir = await invoke<string>('get_default_recordings_dir');
+      } catch {
+        // Ignore outside Tauri runtime.
+      }
+
+      try {
+        defaultScreenshotsDir = await invoke<string>('get_default_screenshots_dir');
       } catch {
         // Ignore outside Tauri runtime.
       }
@@ -673,6 +716,9 @@
         {canTakeScreenshot}
         {screenshotBusy}
         {screenshotNotice}
+        {lastScreenshotPath}
+        {openingFolder}
+        {screenshotOpenError}
         onRefreshDevices={() => refreshDevices()}
         onSelectSerial={(serial) => {
           selectedSerial = serial;
@@ -707,6 +753,7 @@
         onStartMirror={handleStartMirror}
         onStopMirror={handleStopMirror}
         onTakeScreenshot={handleTakeScreenshot}
+        onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
         onOpenAdvanced={() => {
           activeTab = 'advanced';
         }}
@@ -722,9 +769,14 @@
       <FilesTab
         {selectedDevice}
         adbFound={Boolean(deps?.adb_found)}
+        {defaultScreenshotsDir}
+        {lastScreenshotPath}
         {screenshotBusy}
         {screenshotNotice}
+        {openingFolder}
+        {screenshotOpenError}
         onTakeScreenshot={handleTakeScreenshot}
+        onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
       />
     {:else}
       <AdvancedTab
@@ -743,6 +795,8 @@
         {defaultRecordDir}
         {customRecordDir}
         {isSessionActive}
+        {openingFolder}
+        {recordOpenError}
         onChangeWifiHost={(val) => {
           wifiHost = val;
         }}
@@ -754,10 +808,13 @@
         onEnableTcpip={handleEnableTcpip}
         onChangeCustomRecordDir={(val) => {
           customRecordDir = val;
+          recordOpenError = null;
         }}
         onResetRecordDir={() => {
           customRecordDir = '';
+          recordOpenError = null;
         }}
+        onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
         onRecheckDeps={refreshAll}
       />
     {/if}

@@ -17,6 +17,8 @@
     defaultRecordDir: string | null;
     customRecordDir: string;
     isSessionActive: boolean;
+    openingFolder: boolean;
+    recordOpenError: string | null;
     onChangeWifiHost: (value: string) => void;
     onChangeWifiPort: (value: string) => void;
     onProbeTcp: () => void;
@@ -24,6 +26,7 @@
     onEnableTcpip: () => void;
     onChangeCustomRecordDir: (value: string) => void;
     onResetRecordDir: () => void;
+    onOpenRecordFolder: (path: string) => void;
     onRecheckDeps: () => void;
   }
 
@@ -43,6 +46,8 @@
     defaultRecordDir,
     customRecordDir,
     isSessionActive,
+    openingFolder,
+    recordOpenError,
     onChangeWifiHost,
     onChangeWifiPort,
     onProbeTcp,
@@ -50,8 +55,11 @@
     onEnableTcpip,
     onChangeCustomRecordDir,
     onResetRecordDir,
+    onOpenRecordFolder,
     onRecheckDeps,
   }: Props = $props();
+
+  let activeRecordDir = $derived(customRecordDir.trim() || defaultRecordDir);
 </script>
 
 <div
@@ -193,7 +201,43 @@
             Use Default
           </button>
         {/if}
+
+        <button
+          type="button"
+          onclick={() => {
+            if (activeRecordDir) {
+              onOpenRecordFolder(activeRecordDir);
+            }
+          }}
+          disabled={!activeRecordDir || openingFolder}
+          class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <svg
+            class="h-3.5 w-3.5"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            aria-hidden="true"
+          >
+            <path
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+            />
+          </svg>
+          <span>Open Folder</span>
+        </button>
       </div>
+
+      {#if recordOpenError}
+        <div
+          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          role="alert"
+        >
+          {recordOpenError}
+        </div>
+      {/if}
 
       <p class="text-[11px] text-zinc-500">
         {#if defaultRecordDir}

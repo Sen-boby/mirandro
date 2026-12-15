@@ -13,9 +13,14 @@
   interface Props {
     selectedDevice: AdbDevice | null;
     adbFound: boolean;
+    defaultScreenshotsDir: string | null;
+    lastScreenshotPath: string | null;
     screenshotBusy: boolean;
     screenshotNotice: ScreenshotNotice | null;
+    openingFolder: boolean;
+    screenshotOpenError: string | null;
     onTakeScreenshot: () => void;
+    onOpenFolder: (path: string) => void;
   }
 
   interface TransferEntry {
@@ -30,9 +35,14 @@
   let {
     selectedDevice,
     adbFound,
+    defaultScreenshotsDir,
+    lastScreenshotPath,
     screenshotBusy,
     screenshotNotice,
+    openingFolder,
+    screenshotOpenError,
     onTakeScreenshot,
+    onOpenFolder,
   }: Props = $props();
 
   const DEFAULT_DEST_DIR = '/sdcard/Download/';
@@ -423,19 +433,98 @@
       </button>
     </div>
 
+    <div
+      class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] bg-surface-card/40 px-4 py-2.5"
+    >
+      <div class="flex min-w-0 flex-1 items-center gap-2 text-xs">
+        <span class="shrink-0 text-[11px] font-medium text-zinc-400">Screenshots folder</span>
+        <code
+          class="truncate rounded bg-surface-base px-2 py-0.5 font-mono text-[11px] text-zinc-300"
+          title={defaultScreenshotsDir ?? undefined}
+        >
+          {defaultScreenshotsDir ?? 'Pictures/Mirandro'}
+        </code>
+      </div>
+
+      <button
+        type="button"
+        onclick={() => {
+          if (defaultScreenshotsDir) {
+            onOpenFolder(defaultScreenshotsDir);
+          }
+        }}
+        disabled={!defaultScreenshotsDir || openingFolder}
+        class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+      >
+        <svg
+          class="h-3.5 w-3.5"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          aria-hidden="true"
+        >
+          <path
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+          />
+        </svg>
+        <span>Open Folder</span>
+      </button>
+    </div>
+
     {#if screenshotNotice}
+      {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
       <div
-        class="border-t border-white/[0.08] px-4 py-2.5 text-xs {screenshotNotice.tone === 'success'
+        class="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.08] px-4 py-2.5 text-xs {screenshotNotice.tone ===
+        'success'
           ? 'bg-emerald-500/10 text-emerald-200'
           : 'bg-rose-500/10 text-rose-200'}"
         role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
       >
-        <p>{screenshotNotice.text}</p>
-        {#if screenshotNotice.path}
-          <p class="mt-0.5 truncate font-mono text-[11px] opacity-85" title={screenshotNotice.path}>
-            {screenshotNotice.path}
-          </p>
+        <div class="min-w-0 flex-1">
+          <p>{screenshotNotice.text}</p>
+          {#if revealTarget && screenshotNotice.tone === 'success'}
+            <p class="mt-0.5 truncate font-mono text-[11px] opacity-85" title={revealTarget}>
+              {revealTarget}
+            </p>
+          {/if}
+        </div>
+
+        {#if screenshotNotice.tone === 'success' && revealTarget}
+          <button
+            type="button"
+            onclick={() => onOpenFolder(revealTarget)}
+            disabled={openingFolder}
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-400/35 bg-surface-base/60 px-2.5 py-1 text-[11px] font-medium text-emerald-100 transition-colors hover:bg-surface-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <svg
+              class="h-3.5 w-3.5"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              aria-hidden="true"
+            >
+              <path
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+              />
+            </svg>
+            <span>Open Folder</span>
+          </button>
         {/if}
+      </div>
+    {/if}
+
+    {#if screenshotOpenError}
+      <div
+        class="border-t border-white/[0.08] bg-rose-500/10 px-4 py-2 text-xs text-rose-200"
+        role="alert"
+      >
+        {screenshotOpenError}
       </div>
     {/if}
   </section>

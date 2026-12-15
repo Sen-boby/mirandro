@@ -37,6 +37,8 @@ pub fn run() {
             files::install_apk,
             files::push_file,
             files::take_screenshot,
+            files::get_default_screenshots_dir,
+            files::reveal_in_file_manager,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Mirandro");

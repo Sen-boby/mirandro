@@ -32,6 +32,9 @@
     canTakeScreenshot: boolean;
     screenshotBusy: boolean;
     screenshotNotice: ScreenshotNotice | null;
+    lastScreenshotPath: string | null;
+    openingFolder: boolean;
+    screenshotOpenError: string | null;
     onRefreshDevices: () => void;
     onSelectSerial: (serial: string | null) => void;
     onSelectQuality: (preset: QualityPreset) => void;
@@ -46,6 +49,7 @@
     onStartMirror: () => void;
     onStopMirror: () => void;
     onTakeScreenshot: () => void;
+    onOpenFolder: (path: string) => void;
     onOpenAdvanced: () => void;
   }
 
@@ -74,6 +78,9 @@
     canTakeScreenshot,
     screenshotBusy,
     screenshotNotice,
+    lastScreenshotPath,
+    openingFolder,
+    screenshotOpenError,
     onRefreshDevices,
     onSelectSerial,
     onSelectQuality,
@@ -88,6 +95,7 @@
     onStartMirror,
     onStopMirror,
     onTakeScreenshot,
+    onOpenFolder,
     onOpenAdvanced,
   }: Props = $props();
 
@@ -628,21 +636,50 @@
       {/if}
 
       {#if screenshotNotice}
+        {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
         <div
-          class="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {screenshotNotice.tone ===
+          class="flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs {screenshotNotice.tone ===
           'success'
             ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-200'
             : 'border-rose-500/25 bg-rose-500/10 text-rose-200'}"
           role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
         >
-          <span class="truncate" title={screenshotNotice.path ?? screenshotNotice.text}>
+          <span class="min-w-0 flex-1 truncate" title={revealTarget ?? screenshotNotice.text}>
             {screenshotNotice.text}
           </span>
-          {#if screenshotNotice.path}
-            <code class="hidden shrink-0 font-mono text-[11px] opacity-80 sm:inline">
-              {basename(screenshotNotice.path)}
-            </code>
+          {#if screenshotNotice.tone === 'success' && revealTarget}
+            <button
+              type="button"
+              onclick={() => onOpenFolder(revealTarget)}
+              disabled={openingFolder}
+              class="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-emerald-400/35 bg-surface-base/60 px-2.5 py-1 text-[11px] font-medium text-emerald-100 transition-colors hover:bg-surface-base focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <svg
+                class="h-3.5 w-3.5"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                aria-hidden="true"
+              >
+                <path
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                  d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+                />
+              </svg>
+              <span>Open Folder</span>
+            </button>
           {/if}
+        </div>
+      {/if}
+
+      {#if screenshotOpenError}
+        <div
+          class="rounded-md border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          role="alert"
+        >
+          {screenshotOpenError}
         </div>
       {/if}
     </div>

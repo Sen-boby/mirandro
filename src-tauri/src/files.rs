@@ -1,11 +1,15 @@
 use crate::adb::validate_serial;
 use crate::process::{
-    resolve_binary, run_command_binary_with_timeout, run_command_with_timeout, BinaryCommandOutput,
-    CommandOutput, ProcessError,
+    new_command, resolve_binary, run_command_binary_with_timeout, run_command_with_timeout,
+    BinaryCommandOutput, CommandOutput, ProcessError,
 };
-use crate::session::{current_unix_secs, format_utc_timestamp};
+use crate::session::{
+    current_unix_secs, format_utc_timestamp, resolve_default_recordings_dir,
+};
 use serde::{Deserialize, Serialize};
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 use tauri::{AppHandle, Manager};
 
@@ -41,6 +45,18 @@ pub struct ScreenshotResult {
     pub path: String,
     pub bytes: usize,
     pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RevealTarget {
+    File(PathBuf),
+    Directory(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileManagerCommand {
+    program: &'static str,
+    args: Vec<OsString>,
 }
 
 /// Extract the final filename segment across POSIX (`/`) and Windows (`\`) path separators.
@@ -79,6 +95,108 @@ pub fn resolve_default_screenshots_dir(app: &AppHandle) -> PathBuf {
         .or_else(|_| app.path().home_dir())
         .unwrap_or_else(|_| std::env::temp_dir());
     base.join("Mirandro")
+}
+
+/// Validate and resolve a local path to reveal in the native OS file manager.
+///
+/// - Existing files are revealed directly.
+/// - Existing directories are opened directly.
+/// - Missing default Mirandro folders are created cleanly before opening.
+/// - Missing files fall back to their existing parent directory.
+pub fn resolve_reveal_target(
+    target: &Path,
+    creatable_default_dirs: &[PathBuf],
+) -> Result<RevealTarget, String> {
+    if target.is_file() {
+        return Ok(RevealTarget::File(target.to_path_buf()));
+    }
+    if target.is_dir() {
+        return Ok(RevealTarget::Directory(target.to_path_buf()));
+    }
+
+    if creatable_default_dirs.iter().any(|dir| dir == target) {
+        std::fs::create_dir_all(target)
+            .map_err(|err| format!("Failed to create folder: {err}"))?;
+        return Ok(RevealTarget::Directory(target.to_path_buf()));
+    }
+
+    if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if parent.is_dir() {
+            return Ok(RevealTarget::Directory(parent.to_path_buf()));
+        }
+    }
+
+    Err(format!("Folder or file does not exist: {}", target.display()))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn build_macos_reveal_command(target: &RevealTarget) -> FileManagerCommand {
+    match target {
+        RevealTarget::File(path) => FileManagerCommand {
+            program: "open",
+            args: vec![OsString::from("-R"), path.as_os_str().to_os_string()],
+        },
+        RevealTarget::Directory(path) => FileManagerCommand {
+            program: "open",
+            args: vec![path.as_os_str().to_os_string()],
+        },
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_windows_reveal_command(target: &RevealTarget) -> FileManagerCommand {
+    match target {
+        RevealTarget::File(path) => {
+            let mut select_arg = OsString::from("/select,");
+            select_arg.push(path.as_os_str());
+            FileManagerCommand {
+                program: "explorer",
+                args: vec![select_arg],
+            }
+        }
+        RevealTarget::Directory(path) => FileManagerCommand {
+            program: "explorer",
+            args: vec![path.as_os_str().to_os_string()],
+        },
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn build_linux_reveal_command(target: &RevealTarget) -> FileManagerCommand {
+    let dir = match target {
+        RevealTarget::File(path) => path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(path.as_path()),
+        RevealTarget::Directory(path) => path.as_path(),
+    };
+    FileManagerCommand {
+        program: "xdg-open",
+        args: vec![dir.as_os_str().to_os_string()],
+    }
+}
+
+fn build_platform_reveal_command(target: &RevealTarget) -> Result<FileManagerCommand, String> {
+    #[cfg(target_os = "macos")]
+    {
+        Ok(build_macos_reveal_command(target))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Ok(build_windows_reveal_command(target))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        Ok(build_linux_reveal_command(target))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+    {
+        let _ = target;
+        Err("Opening folders in the file manager is not supported on this platform.".to_string())
+    }
 }
 
 fn validate_local_path(raw: &str) -> Result<String, String> {
@@ -459,16 +577,63 @@ pub async fn take_screenshot(
     .map_err(|err| format!("Screenshot task failed: {err}"))?
 }
 
+#[tauri::command]
+pub fn get_default_screenshots_dir(app: AppHandle) -> Result<String, String> {
+    let dir = resolve_default_screenshots_dir(&app);
+    dir.to_str()
+        .map(str::to_string)
+        .ok_or_else(|| "Default screenshots directory path is not valid UTF-8.".to_string())
+}
+
+#[tauri::command]
+pub async fn reveal_in_file_manager(app: AppHandle, target_path: String) -> Result<(), String> {
+    let clean_path = validate_local_path(&target_path)?;
+    let default_dirs = vec![
+        resolve_default_screenshots_dir(&app),
+        resolve_default_recordings_dir(&app),
+    ];
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = resolve_reveal_target(Path::new(&clean_path), &default_dirs)?;
+        let spec = build_platform_reveal_command(&target)?;
+
+        let mut cmd = new_command(spec.program);
+        cmd.args(&spec.args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+
+        let mut child = cmd.spawn().map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                format!("File manager command '{}' was not found.", spec.program)
+            } else {
+                format!("Failed to open file manager: {err}")
+            }
+        })?;
+
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
+
+        Ok(())
+    })
+    .await
+    .map_err(|err| format!("Open folder task failed: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        basename_any, capture_screenshot_with_fallback, classify_drop_path, extract_screenshot_png,
-        format_screenshot_filename, normalize_remote_dest_dir, parse_adb_install_output,
-        validate_png_payload, FileTransferAction, ADB_SCREENSHOT_TIMEOUT, DEFAULT_PUSH_DEST_DIR,
-        PNG_IEND_CHUNK, PNG_MAGIC,
+        basename_any, build_linux_reveal_command, build_macos_reveal_command,
+        build_windows_reveal_command, capture_screenshot_with_fallback, classify_drop_path,
+        extract_screenshot_png, format_screenshot_filename, normalize_remote_dest_dir,
+        parse_adb_install_output, resolve_reveal_target, validate_png_payload, FileTransferAction,
+        RevealTarget, ADB_SCREENSHOT_TIMEOUT, DEFAULT_PUSH_DEST_DIR, PNG_IEND_CHUNK, PNG_MAGIC,
     };
     use crate::process::{BinaryCommandOutput, CommandOutput};
-    use std::time::Duration;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     #[test]
     fn routes_apk_vs_generic_files_across_platforms() {
@@ -693,5 +858,104 @@ mod tests {
             stderr: String::new(),
         };
         assert!(extract_screenshot_png(&truncated).is_err());
+    }
+
+    #[test]
+    fn resolves_reveal_target_for_files_dirs_fallback_and_default_creation() {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "mirandro-reveal-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create test root directory");
+
+        let shot_file = root.join("mirandro-shot-20261215-123456.png");
+        std::fs::write(&shot_file, b"png").expect("write test screenshot file");
+
+        // 1. Existing file resolves directly to RevealTarget::File.
+        assert_eq!(
+            resolve_reveal_target(&shot_file, &[]),
+            Ok(RevealTarget::File(shot_file.clone()))
+        );
+
+        // 2. Existing directory resolves directly to RevealTarget::Directory.
+        assert_eq!(
+            resolve_reveal_target(&root, &[]),
+            Ok(RevealTarget::Directory(root.clone()))
+        );
+
+        // 3. Deleted/missing file falls back to its existing parent directory.
+        let missing_file = root.join("deleted-shot.png");
+        assert_eq!(
+            resolve_reveal_target(&missing_file, &[]),
+            Ok(RevealTarget::Directory(root.clone()))
+        );
+
+        // 4. Default folder that does not exist yet is created cleanly and opened.
+        let default_screenshots = root.join("Pictures").join("Mirandro");
+        assert!(!default_screenshots.exists());
+        assert_eq!(
+            resolve_reveal_target(&default_screenshots, std::slice::from_ref(&default_screenshots)),
+            Ok(RevealTarget::Directory(default_screenshots.clone()))
+        );
+        assert!(default_screenshots.is_dir());
+
+        // 5. Missing path whose parent also does not exist returns an error.
+        let completely_missing = root.join("no-such-folder").join("shot.png");
+        assert!(resolve_reveal_target(&completely_missing, &[]).is_err());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn builds_platform_file_manager_commands_for_files_and_directories() {
+        let posix_dir = PathBuf::from("/sample/Pictures/Mirandro");
+        let posix_file = posix_dir.join("mirandro-shot-20261215-123456.png");
+        let win_dir = PathBuf::from(r"C:\Sample\Pictures\Mirandro");
+        let win_file = PathBuf::from(r"C:\Sample\Pictures\Mirandro\mirandro-shot.png");
+
+        // macOS: open -R <file> or open <dir>
+        let mac_file_cmd = build_macos_reveal_command(&RevealTarget::File(posix_file.clone()));
+        assert_eq!(mac_file_cmd.program, "open");
+        assert_eq!(
+            mac_file_cmd.args,
+            vec![OsString::from("-R"), posix_file.as_os_str().to_os_string()]
+        );
+
+        let mac_dir_cmd = build_macos_reveal_command(&RevealTarget::Directory(posix_dir.clone()));
+        assert_eq!(mac_dir_cmd.program, "open");
+        assert_eq!(mac_dir_cmd.args, vec![posix_dir.as_os_str().to_os_string()]);
+
+        // Windows: explorer /select,<file> or explorer <dir>
+        let win_file_cmd = build_windows_reveal_command(&RevealTarget::File(win_file.clone()));
+        assert_eq!(win_file_cmd.program, "explorer");
+        assert_eq!(
+            win_file_cmd.args,
+            vec![OsString::from(
+                r"/select,C:\Sample\Pictures\Mirandro\mirandro-shot.png"
+            )]
+        );
+
+        let win_dir_cmd = build_windows_reveal_command(&RevealTarget::Directory(win_dir.clone()));
+        assert_eq!(win_dir_cmd.program, "explorer");
+        assert_eq!(win_dir_cmd.args, vec![win_dir.as_os_str().to_os_string()]);
+
+        // Linux: xdg-open <parent_or_dir>
+        let linux_file_cmd = build_linux_reveal_command(&RevealTarget::File(posix_file));
+        assert_eq!(linux_file_cmd.program, "xdg-open");
+        assert_eq!(
+            linux_file_cmd.args,
+            vec![posix_dir.as_os_str().to_os_string()]
+        );
+
+        let linux_dir_cmd = build_linux_reveal_command(&RevealTarget::Directory(posix_dir.clone()));
+        assert_eq!(linux_dir_cmd.program, "xdg-open");
+        assert_eq!(
+            linux_dir_cmd.args,
+            vec![posix_dir.as_os_str().to_os_string()]
+        );
     }
 }

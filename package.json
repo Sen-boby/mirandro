@@ -8,6 +8,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
+    "stage:placeholder": "node scripts/stage-engine.mjs --placeholder --target all",
+    "stage:ensure": "node scripts/stage-engine.mjs --placeholder --target all --if-missing",
     "test:staging": "node --test scripts/stage-engine.test.mjs",
     "tauri": "tauri"
   },

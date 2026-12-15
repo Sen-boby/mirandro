@@ -152,10 +152,15 @@ export async function stageEngine(options = {}) {
   const {
     target,
     placeholder = false,
+    ifMissing = false,
     outDir = DEFAULT_OUT_DIR,
     manifestPath = DEFAULT_MANIFEST_PATH,
     downloadArchive = defaultDownloadArchive,
   } = options;
+
+  if (ifMissing && fs.existsSync(outDir) && fs.readdirSync(outDir).length > 0) {
+    return;
+  }
 
   const targets = resolveTargets(target);
   const manifest = loadManifest(manifestPath);
@@ -228,6 +233,7 @@ export async function stageEngine(options = {}) {
 export function parseCliArgs(argv) {
   const parsed = {
     placeholder: false,
+    ifMissing: false,
     target: undefined,
     outDir: DEFAULT_OUT_DIR,
     manifestPath: DEFAULT_MANIFEST_PATH,
@@ -238,6 +244,8 @@ export function parseCliArgs(argv) {
     const arg = argv[i];
     if (arg === "--placeholder") {
       parsed.placeholder = true;
+    } else if (arg === "--if-missing") {
+      parsed.ifMissing = true;
     } else if (arg === "--help" || arg === "-h") {
       parsed.help = true;
     } else if (arg === "--target") {
@@ -275,6 +283,7 @@ if (isDirectExecution) {
           "Targets: windows-x64 | macos-arm64 | macos-x86_64 | linux-x64 | macos-universal | all",
           "Options:",
           "  --placeholder        Create lightweight placeholder folders without downloading",
+          "  --if-missing         Skip staging if the output directory already has contents",
           "  --out-dir <path>     Output directory (default: src-tauri/vendor-bin/engine)",
           "  --manifest <path>    Manifest JSON path (default: engine-manifest.json)",
           "  -h, --help           Show this help text",

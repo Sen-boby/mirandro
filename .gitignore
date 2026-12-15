@@ -12,6 +12,7 @@ dist/
 # Rust & Tauri
 src-tauri/target/
 src-tauri/gen/schemas/
+src-tauri/vendor-bin/
 
 # Runtime logs & temporary files
 *.log

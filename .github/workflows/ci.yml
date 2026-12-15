@@ -44,6 +44,8 @@ jobs:
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Rust dependencies
         uses: Swatinem/rust-cache@v2
@@ -53,6 +55,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Stage placeholder engine resources
+        run: node scripts/stage-engine.mjs --placeholder --target all
+
+      - name: Run staging script tests
+        run: npm run test:staging
+
       - name: Typecheck Svelte & TypeScript
         run: npm run check
 
@@ -61,6 +69,9 @@ jobs:
 
       - name: Check Rust backend
         run: cargo check --manifest-path src-tauri/Cargo.toml
+
+      - name: Lint Rust backend (clippy)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

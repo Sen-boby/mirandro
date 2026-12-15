@@ -1,8 +1,6 @@
 use crate::adb::validate_serial;
-use crate::process::{
-    new_command, resolve_binary, run_command_binary_with_timeout, run_command_with_timeout,
-    BinaryCommandOutput, CommandOutput, ProcessError,
-};
+use crate::engine::EngineState;
+use crate::process::{new_command, BinaryCommandOutput, CommandOutput};
 use crate::session::{
     current_unix_secs, format_utc_timestamp, resolve_default_recordings_dir,
 };
@@ -11,7 +9,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, State};
 
 pub const DEFAULT_PUSH_DEST_DIR: &str = "/sdcard/Download/";
 
@@ -372,10 +370,10 @@ fn capture_screenshot_with_fallback<F>(
     mut run_attempt: F,
 ) -> Result<Vec<u8>, String>
 where
-    F: FnMut(&[&str]) -> Result<BinaryCommandOutput, ProcessError>,
+    F: FnMut(&[&str]) -> Result<BinaryCommandOutput, String>,
 {
     let default_args = ["-s", serial, "exec-out", "screencap", "-p"];
-    let first_output = run_attempt(&default_args).map_err(|err| err.to_string())?;
+    let first_output = run_attempt(&default_args)?;
 
     match extract_screenshot_png(&first_output) {
         Ok(png) => Ok(png.to_vec()),
@@ -419,13 +417,18 @@ fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
 }
 
 #[tauri::command]
-pub async fn install_apk(serial: String, path: String) -> Result<FileActionResult, String> {
+pub async fn install_apk(
+    engine: State<'_, EngineState>,
+    serial: String,
+    path: String,
+) -> Result<FileActionResult, String> {
     let clean_serial = validate_serial(&serial)?;
     let clean_path = validate_local_path(&path)?;
 
     if classify_drop_path(&clean_path) != FileTransferAction::InstallApk {
         return Err("Only .apk files can be installed via install_apk.".to_string());
     }
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let file_path = Path::new(&clean_path);
@@ -440,10 +443,8 @@ pub async fn install_apk(serial: String, path: String) -> Result<FileActionResul
         }
 
         let apk_name = basename_any(&clean_path).to_string();
-        let adb = resolve_binary("adb");
-        let output = run_command_with_timeout(
-            &adb,
-            [
+        let output = engine_state.run_adb(
+            &[
                 "-s",
                 clean_serial.as_str(),
                 "install",
@@ -451,8 +452,7 @@ pub async fn install_apk(serial: String, path: String) -> Result<FileActionResul
                 clean_path.as_str(),
             ],
             ADB_INSTALL_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        )?;
 
         let (success, message) = parse_adb_install_output(&output, &apk_name);
         Ok(FileActionResult {
@@ -469,6 +469,7 @@ pub async fn install_apk(serial: String, path: String) -> Result<FileActionResul
 
 #[tauri::command]
 pub async fn push_file(
+    engine: State<'_, EngineState>,
     serial: String,
     path: String,
     dest_dir: Option<String>,
@@ -476,6 +477,7 @@ pub async fn push_file(
     let clean_serial = validate_serial(&serial)?;
     let clean_path = validate_local_path(&path)?;
     let remote_dir = normalize_remote_dest_dir(dest_dir.as_deref())?;
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let local_path = Path::new(&clean_path);
@@ -490,10 +492,8 @@ pub async fn push_file(
         }
 
         let file_name = basename_any(&clean_path).to_string();
-        let adb = resolve_binary("adb");
-        let output = run_command_with_timeout(
-            &adb,
-            [
+        let output = engine_state.run_adb(
+            &[
                 "-s",
                 clean_serial.as_str(),
                 "push",
@@ -501,8 +501,7 @@ pub async fn push_file(
                 remote_dir.as_str(),
             ],
             ADB_PUSH_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        )?;
 
         let details = combined_output(&output);
         if output.success {
@@ -536,19 +535,15 @@ pub async fn push_file(
 #[tauri::command]
 pub async fn take_screenshot(
     app: AppHandle,
+    engine: State<'_, EngineState>,
     serial: String,
 ) -> Result<ScreenshotResult, String> {
     let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let adb = resolve_binary("adb");
         let png_bytes = capture_screenshot_with_fallback(clean_serial.as_str(), |args| {
-            run_command_binary_with_timeout(
-                &adb,
-                args.iter().copied(),
-                ADB_SCREENSHOT_TIMEOUT,
-                MAX_SCREENSHOT_BYTES,
-            )
+            engine_state.run_adb_binary(args, ADB_SCREENSHOT_TIMEOUT, MAX_SCREENSHOT_BYTES)
         })?;
 
         let dir = resolve_default_screenshots_dir(&app);

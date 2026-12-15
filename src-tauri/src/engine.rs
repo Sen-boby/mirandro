@@ -1,8 +1,12 @@
-use crate::process::{is_executable_file, resolve_binary, run_command_with_env_and_timeout};
+use crate::process::{
+    is_executable_file, resolve_binary, run_command_spec_binary_with_timeout,
+    run_command_spec_with_timeout, spawn_long_lived_spec, BinaryCommandOutput, CommandOutput,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::process::Child;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::Manager;
 
 const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -402,6 +406,51 @@ impl<L: ResourceLocator, P: BinaryProbe> EngineRuntime<L, P> {
             }
         }
     }
+
+    /// Execute a bounded-timeout `adb` command using the resolved engine status and environment hygiene.
+    pub fn run_adb(
+        &self,
+        status: &EngineStatus,
+        args: &[&str],
+        timeout: Duration,
+    ) -> Result<CommandOutput, String> {
+        let spec = self.prepare_adb(status, args)?;
+        run_command_spec_with_timeout(&spec, timeout).map_err(|err| err.to_string())
+    }
+
+    /// Execute a bounded-timeout `adb` command that captures raw binary stdout (such as `exec-out screencap -p`).
+    pub fn run_adb_binary(
+        &self,
+        status: &EngineStatus,
+        args: &[&str],
+        timeout: Duration,
+        max_stdout_bytes: usize,
+    ) -> Result<BinaryCommandOutput, String> {
+        let spec = self.prepare_adb(status, args)?;
+        run_command_spec_binary_with_timeout(&spec, timeout, max_stdout_bytes)
+            .map_err(|err| err.to_string())
+    }
+
+    /// Spawn a long-lived `scrcpy` process (mirroring, recording, camera, or virtual display)
+    /// using the resolved engine status and environment hygiene.
+    pub fn spawn_scrcpy<S: AsRef<str>>(
+        &self,
+        status: &EngineStatus,
+        args: &[S],
+    ) -> Result<Child, String> {
+        let borrowed: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+        let spec = self.prepare_scrcpy(status, &borrowed)?;
+        spawn_long_lived_spec(&spec).map_err(|err| {
+            if err.kind() == std::io::ErrorKind::NotFound {
+                format!(
+                    "scrcpy executable was not found at '{}'.",
+                    spec.program.display()
+                )
+            } else {
+                format!("Failed to start scrcpy: {err}")
+            }
+        })
+    }
 }
 
 /// Production OS adapter that locates bundled engine assets under the app resource directory.
@@ -457,14 +506,14 @@ impl OsBinaryProbe {
         env_overrides: &[(String, String)],
         env_removals: &[&str],
     ) -> Result<ProbeSuccess, String> {
-        let output = run_command_with_env_and_timeout(
-            executable,
-            ["--version"],
-            env_overrides,
-            env_removals,
-            ENGINE_PROBE_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        let spec = CommandSpec {
+            program: executable.to_path_buf(),
+            args: vec!["--version".to_string()],
+            env_overrides: env_overrides.to_vec(),
+            env_removals: env_removals.iter().map(|key| (*key).to_string()).collect(),
+        };
+        let output = run_command_spec_with_timeout(&spec, ENGINE_PROBE_TIMEOUT)
+            .map_err(|err| err.to_string())?;
 
         if !output.success {
             let detail = output
@@ -517,7 +566,7 @@ impl BinaryProbe for OsBinaryProbe {
     }
 }
 
-fn parse_scrcpy_version(output: &str) -> Option<String> {
+pub(crate) fn parse_scrcpy_version(output: &str) -> Option<String> {
     let first_line = output.lines().map(str::trim).find(|line| !line.is_empty())?;
     let mut parts = first_line.split_whitespace();
     match (parts.next(), parts.next()) {
@@ -526,7 +575,7 @@ fn parse_scrcpy_version(output: &str) -> Option<String> {
     }
 }
 
-fn parse_adb_version(output: &str) -> Option<String> {
+pub(crate) fn parse_adb_version(output: &str) -> Option<String> {
     let mut bridge_version: Option<&str> = None;
     let mut tools_version: Option<&str> = None;
     let mut first_non_empty: Option<&str> = None;
@@ -562,15 +611,156 @@ impl EngineRuntime<OsResourceLocator, OsBinaryProbe> {
     }
 }
 
+struct EngineManagerInner<L: ResourceLocator, P: BinaryProbe> {
+    runtime: Arc<EngineRuntime<L, P>>,
+    preference: EnginePreference,
+    cached_status: Option<EngineStatus>,
+}
+
+/// Thread-safe, cloneable shared engine runtime state with preference management
+/// and cached status resolution to avoid redundant binary probing across callers.
+pub struct EngineManager<L: ResourceLocator, P: BinaryProbe> {
+    inner: Arc<Mutex<EngineManagerInner<L, P>>>,
+}
+
+impl<L: ResourceLocator, P: BinaryProbe> Clone for EngineManager<L, P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<L: ResourceLocator, P: BinaryProbe> EngineManager<L, P> {
+    pub fn from_runtime(runtime: EngineRuntime<L, P>, preference: EnginePreference) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(EngineManagerInner {
+                runtime: Arc::new(runtime),
+                preference,
+                cached_status: None,
+            })),
+        }
+    }
+
+    pub fn preference(&self) -> EnginePreference {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.preference
+    }
+
+    pub fn set_preference(&self, preference: EnginePreference) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.preference != preference {
+            guard.preference = preference;
+            guard.cached_status = None;
+        }
+    }
+
+    /// Force a fresh engine resolution probe under the active preference and update the shared cache.
+    pub fn refresh_status(&self) -> EngineStatus {
+        let (runtime, preference) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            (Arc::clone(&guard.runtime), guard.preference)
+        };
+
+        let status = runtime.resolve_engine(preference);
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.preference == preference && Arc::ptr_eq(&guard.runtime, &runtime) {
+            guard.cached_status = Some(status.clone());
+        }
+        status
+    }
+
+    fn active_runtime_and_status(&self) -> (Arc<EngineRuntime<L, P>>, EngineStatus) {
+        let (runtime, preference) = {
+            let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(status) = guard.cached_status.as_ref() {
+                if status.preference == guard.preference
+                    && status.active_source != EngineSource::Unavailable
+                {
+                    return (Arc::clone(&guard.runtime), status.clone());
+                }
+            }
+            (Arc::clone(&guard.runtime), guard.preference)
+        };
+
+        let status = runtime.resolve_engine(preference);
+
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.preference == preference && Arc::ptr_eq(&guard.runtime, &runtime) {
+            guard.cached_status = Some(status.clone());
+        }
+        (runtime, status)
+    }
+
+    /// Return the active resolved `EngineStatus`, reusing the cached working status when valid.
+    pub fn active_status(&self) -> EngineStatus {
+        self.active_runtime_and_status().1
+    }
+
+    pub fn prepare_adb(&self, args: &[&str]) -> Result<CommandSpec, String> {
+        let (runtime, status) = self.active_runtime_and_status();
+        runtime.prepare_adb(&status, args)
+    }
+
+    pub fn prepare_scrcpy(&self, args: &[&str]) -> Result<CommandSpec, String> {
+        let (runtime, status) = self.active_runtime_and_status();
+        runtime.prepare_scrcpy(&status, args)
+    }
+
+    pub fn run_adb(&self, args: &[&str], timeout: Duration) -> Result<CommandOutput, String> {
+        let (runtime, status) = self.active_runtime_and_status();
+        runtime.run_adb(&status, args, timeout)
+    }
+
+    pub fn run_adb_binary(
+        &self,
+        args: &[&str],
+        timeout: Duration,
+        max_stdout_bytes: usize,
+    ) -> Result<BinaryCommandOutput, String> {
+        let (runtime, status) = self.active_runtime_and_status();
+        runtime.run_adb_binary(&status, args, timeout, max_stdout_bytes)
+    }
+
+    pub fn spawn_scrcpy<S: AsRef<str>>(&self, args: &[S]) -> Result<Child, String> {
+        let (runtime, status) = self.active_runtime_and_status();
+        runtime.spawn_scrcpy(&status, args)
+    }
+}
+
+pub type EngineState = EngineManager<OsResourceLocator, OsBinaryProbe>;
+
+impl EngineState {
+    pub fn new() -> Self {
+        Self::with_resource_dir(None)
+    }
+
+    pub fn with_resource_dir(resource_dir: Option<PathBuf>) -> Self {
+        Self::from_runtime(EngineRuntime::new_os(resource_dir), EnginePreference::Auto)
+    }
+
+    pub fn set_resource_dir(&self, resource_dir: Option<PathBuf>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.runtime = Arc::new(EngineRuntime::new_os(resource_dir));
+        guard.cached_status = None;
+    }
+}
+
+impl Default for EngineState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[tauri::command]
-pub async fn get_engine_status(app: tauri::AppHandle) -> Result<EngineStatus, String> {
-    let resource_dir = app.path().resource_dir().ok();
-    tauri::async_runtime::spawn_blocking(move || {
-        let runtime = EngineRuntime::new_os(resource_dir);
-        runtime.resolve_engine(EnginePreference::Auto)
-    })
-    .await
-    .map_err(|err| format!("Failed to resolve engine status: {err}"))
+pub async fn get_engine_status(
+    engine: tauri::State<'_, EngineState>,
+) -> Result<EngineStatus, String> {
+    let engine_state = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine_state.refresh_status())
+        .await
+        .map_err(|err| format!("Failed to resolve engine status: {err}"))
 }
 
 #[cfg(test)]
@@ -1062,5 +1252,91 @@ mod tests {
         assert_eq!(json["adbVersion"], "1.0.41 (34.0.5)");
         assert_eq!(json["fallbackReason"], serde_json::Value::Null);
         assert_eq!(json["errorMessage"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn engine_manager_caches_resolution_and_invalidates_on_preference_change_or_refresh() {
+        let locator = MockResourceLocator::with_bundled_set("/bundle", "macos-arm64", "");
+        let scrcpy_key = PathBuf::from("/bundle")
+            .join("engine")
+            .join("macos-arm64")
+            .join("scrcpy");
+        let adb_key = PathBuf::from("/bundle")
+            .join("engine")
+            .join("macos-arm64")
+            .join("adb");
+        let probe = MockBinaryProbe::new_healthy_bundled(scrcpy_key, adb_key);
+        let runtime = EngineRuntime::with_platform(locator, probe, "macos", "aarch64");
+        let manager = super::EngineManager::from_runtime(runtime, EnginePreference::Auto);
+
+        assert_eq!(manager.preference(), EnginePreference::Auto);
+
+        // First call probes bundled binaries (2 probes: adb + scrcpy) and caches the working status.
+        let adb_spec_1 = manager
+            .prepare_adb(&["devices", "-l"])
+            .expect("bundled adb spec should succeed");
+        assert_eq!(
+            adb_spec_1.program.as_path(),
+            Path::new("/bundle/engine/macos-arm64/adb")
+        );
+        assert_eq!(adb_spec_1.env_overrides.len(), 1);
+        assert!(adb_spec_1.env_removals.is_empty());
+
+        // Subsequent calls reuse the cache without invoking extra probes.
+        let scrcpy_spec = manager
+            .prepare_scrcpy(&["--serial=DEV001", "--no-audio"])
+            .expect("bundled scrcpy spec should succeed");
+        assert_eq!(
+            scrcpy_spec.program.as_path(),
+            Path::new("/bundle/engine/macos-arm64/scrcpy")
+        );
+        assert_eq!(scrcpy_spec.env_overrides.len(), 2);
+        assert!(scrcpy_spec.env_removals.is_empty());
+
+        let status_cached = manager.active_status();
+        assert_eq!(status_cached.active_source, EngineSource::Bundled);
+        {
+            let guard = manager.inner.lock().unwrap();
+            assert_eq!(guard.runtime.probe.bundled_probe_count.load(Ordering::SeqCst), 2);
+        }
+
+        // Explicit refresh re-probes cleanly.
+        let refreshed = manager.refresh_status();
+        assert_eq!(refreshed.active_source, EngineSource::Bundled);
+        {
+            let guard = manager.inner.lock().unwrap();
+            assert_eq!(guard.runtime.probe.bundled_probe_count.load(Ordering::SeqCst), 4);
+        }
+
+        // Switching preference to SystemPath invalidates the cache and switches all callers immediately.
+        manager.set_preference(EnginePreference::SystemPath);
+        assert_eq!(manager.preference(), EnginePreference::SystemPath);
+
+        let sys_adb = manager
+            .prepare_adb(&["devices", "-l"])
+            .expect("system adb spec should succeed");
+        assert_eq!(sys_adb.program.as_path(), Path::new("/usr/local/bin/adb"));
+        assert!(sys_adb.env_overrides.is_empty());
+        assert_eq!(
+            sys_adb.env_removals,
+            vec!["ADB".to_string(), "SCRCPY_SERVER_PATH".to_string()]
+        );
+
+        let sys_scrcpy = manager
+            .prepare_scrcpy(&["--serial=DEV001"])
+            .expect("system scrcpy spec should succeed");
+        assert_eq!(
+            sys_scrcpy.program.as_path(),
+            Path::new("/usr/local/bin/scrcpy")
+        );
+        assert!(sys_scrcpy.env_overrides.is_empty());
+        assert_eq!(
+            sys_scrcpy.env_removals,
+            vec!["ADB".to_string(), "SCRCPY_SERVER_PATH".to_string()]
+        );
+        {
+            let guard = manager.inner.lock().unwrap();
+            assert_eq!(guard.runtime.probe.bundled_probe_count.load(Ordering::SeqCst), 4);
+        }
     }
 }

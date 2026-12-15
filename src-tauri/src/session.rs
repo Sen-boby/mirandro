@@ -2,11 +2,11 @@ use crate::adb::{
     format_wifi_target, probe_tcp_blocking, split_host_port, validate_host_port, validate_serial,
     TCP_PROBE_TIMEOUT,
 };
-use crate::process::{self, locate_binary, resolve_binary};
+use crate::engine::EngineState;
+use crate::process;
 use crate::telemetry::{TelemetryState, TelemetryTarget};
 use crate::tray;
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -837,6 +837,7 @@ pub fn stop_mirror_blocking(state: &AppState, app: &AppHandle) -> SessionSnapsho
 fn run_session_worker(
     app: AppHandle,
     state: AppState,
+    engine: EngineState,
     active: Arc<ActiveSession>,
     spec: LaunchSpec,
 ) {
@@ -865,21 +866,9 @@ fn run_session_worker(
         return;
     }
 
-    let scrcpy_bin = resolve_binary("scrcpy");
-    let adb_bin = locate_binary("adb");
-    let mut env_pairs: Vec<(&str, &OsStr)> = Vec::new();
-    if let Some(ref adb_path) = adb_bin {
-        env_pairs.push(("ADB", adb_path.as_os_str()));
-    }
-
-    let mut child = match process::spawn_long_lived(&scrcpy_bin, &spec.args, &env_pairs) {
+    let mut child = match engine.spawn_scrcpy(&spec.args) {
         Ok(child) => child,
-        Err(err) => {
-            let msg = if err.kind() == std::io::ErrorKind::NotFound {
-                "scrcpy executable was not found on PATH.".to_string()
-            } else {
-                format!("Failed to start scrcpy: {err}")
-            };
+        Err(msg) => {
             fail_session(&state, &app, session_id, msg, None);
             return;
         }
@@ -1099,8 +1088,12 @@ pub fn start_mirror_with_config(
 
     let worker_state = state.clone();
     let worker_app = app.clone();
+    let worker_engine = app
+        .try_state::<EngineState>()
+        .map(|s| s.inner().clone())
+        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
     thread::spawn(move || {
-        run_session_worker(worker_app, worker_state, active, spec);
+        run_session_worker(worker_app, worker_state, worker_engine, active, spec);
     });
 
     Ok(initial_snapshot)

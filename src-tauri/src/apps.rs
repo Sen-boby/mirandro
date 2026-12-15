@@ -1,13 +1,11 @@
 use crate::adb::{probe_tcp_blocking, validate_serial, TCP_PROBE_TIMEOUT};
-use crate::process::{
-    self, locate_binary, resolve_binary, run_command_with_timeout, CommandOutput,
-};
+use crate::engine::EngineState;
+use crate::process::CommandOutput;
 use crate::session::{
     build_quality_args, extract_error_line, resolve_target, terminate_child_slot_gracefully,
     MirrorConfig,
 };
 use serde::{Deserialize, Serialize};
-use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
@@ -188,14 +186,16 @@ fn spawn_error_drainer<R: Read + Send + 'static>(
 }
 
 #[tauri::command]
-pub async fn list_installed_apps(serial: String) -> Result<Vec<String>, String> {
+pub async fn list_installed_apps(
+    engine: State<'_, EngineState>,
+    serial: String,
+) -> Result<Vec<String>, String> {
     let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let adb = resolve_binary("adb");
-        let output = run_command_with_timeout(
-            &adb,
-            [
+        let output = engine_state.run_adb(
+            &[
                 "-s",
                 clean_serial.as_str(),
                 "shell",
@@ -205,8 +205,7 @@ pub async fn list_installed_apps(serial: String) -> Result<Vec<String>, String> 
                 "-3",
             ],
             ADB_LIST_PACKAGES_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        )?;
 
         if !output.success {
             let details = combined_output(&output);
@@ -226,10 +225,12 @@ pub async fn list_installed_apps(serial: String) -> Result<Vec<String>, String> 
 #[tauri::command]
 pub async fn launch_app_virtual_display(
     state: State<'_, AppsState>,
+    engine: State<'_, EngineState>,
     config: MirrorConfig,
     package_name: String,
 ) -> Result<LaunchAppResult, String> {
     let apps_state = state.inner().clone();
+    let engine_state = engine.inner().clone();
     let valid_package = validate_package_name(&package_name)?;
     let target = resolve_target(&config)?;
     let args = build_virtual_display_args(&config, &valid_package)?;
@@ -242,20 +243,7 @@ pub async fn launch_app_virtual_display(
             }
         }
 
-        let scrcpy_bin = resolve_binary("scrcpy");
-        let adb_bin = locate_binary("adb");
-        let mut env_pairs: Vec<(&str, &OsStr)> = Vec::new();
-        if let Some(ref adb_path) = adb_bin {
-            env_pairs.push(("ADB", adb_path.as_os_str()));
-        }
-
-        let mut child = process::spawn_long_lived(&scrcpy_bin, &args, &env_pairs).map_err(|err| {
-            if err.kind() == std::io::ErrorKind::NotFound {
-                "scrcpy executable was not found on PATH.".to_string()
-            } else {
-                format!("Failed to launch virtual display: {err}")
-            }
-        })?;
+        let mut child = engine_state.spawn_scrcpy(&args)?;
 
         let pid = child.id();
         let last_error = Arc::new(Mutex::new(None::<String>));

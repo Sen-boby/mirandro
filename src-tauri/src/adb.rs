@@ -1,10 +1,12 @@
-use crate::process::{resolve_binary, run_command_with_timeout, CommandOutput};
+use crate::engine::EngineState;
+use crate::process::CommandOutput;
 use serde::{Deserialize, Serialize};
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
+use tauri::State;
 
 pub const TCP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const ADB_LIST_TIMEOUT: Duration = Duration::from_secs(6);
@@ -421,11 +423,10 @@ pub fn parse_adb_connect_output(output: &CommandOutput) -> (bool, String) {
 }
 
 #[tauri::command]
-pub async fn list_devices() -> Result<Vec<AdbDevice>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
-        let adb = resolve_binary("adb");
-        let output = run_command_with_timeout(&adb, ["devices", "-l"], ADB_LIST_TIMEOUT)
-            .map_err(|err| err.to_string())?;
+pub async fn list_devices(engine: State<'_, EngineState>) -> Result<Vec<AdbDevice>, String> {
+    let engine_state = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let output = engine_state.run_adb(&["devices", "-l"], ADB_LIST_TIMEOUT)?;
 
         if !output.success {
             let details = combined_output(&output);
@@ -453,21 +454,23 @@ pub async fn probe_tcp(host: String, port: u16) -> Result<TcpProbeResult, String
 }
 
 #[tauri::command]
-pub async fn enable_tcpip(serial: String, port: u16) -> Result<AdbActionResult, String> {
+pub async fn enable_tcpip(
+    engine: State<'_, EngineState>,
+    serial: String,
+    port: u16,
+) -> Result<AdbActionResult, String> {
     let clean_serial = validate_serial(&serial)?;
     if port == 0 {
         return Err("Port must be between 1 and 65535.".to_string());
     }
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        let adb = resolve_binary("adb");
         let port_str = port.to_string();
-        let output = run_command_with_timeout(
-            &adb,
-            ["-s", clean_serial.as_str(), "tcpip", port_str.as_str()],
+        let output = engine_state.run_adb(
+            &["-s", clean_serial.as_str(), "tcpip", port_str.as_str()],
             ADB_TCPIP_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        )?;
 
         let details = combined_output(&output);
         if output.success {
@@ -501,8 +504,13 @@ pub async fn enable_tcpip(serial: String, port: u16) -> Result<AdbActionResult, 
 }
 
 #[tauri::command]
-pub async fn connect_wifi(host: String, port: u16) -> Result<AdbActionResult, String> {
+pub async fn connect_wifi(
+    engine: State<'_, EngineState>,
+    host: String,
+    port: u16,
+) -> Result<AdbActionResult, String> {
     let (clean_host, valid_port) = validate_host_port(&host, port)?;
+    let engine_state = engine.inner().clone();
 
     tauri::async_runtime::spawn_blocking(move || {
         let target = format_wifi_target(&clean_host, valid_port);
@@ -516,13 +524,7 @@ pub async fn connect_wifi(host: String, port: u16) -> Result<AdbActionResult, St
             });
         }
 
-        let adb = resolve_binary("adb");
-        let output = run_command_with_timeout(
-            &adb,
-            ["connect", target.as_str()],
-            ADB_CONNECT_TIMEOUT,
-        )
-        .map_err(|err| err.to_string())?;
+        let output = engine_state.run_adb(&["connect", target.as_str()], ADB_CONNECT_TIMEOUT)?;
 
         let (success, message) = parse_adb_connect_output(&output);
         Ok(AdbActionResult {

@@ -1,10 +1,10 @@
 use crate::adb::{format_wifi_target, probe_tcp_blocking, split_host_port, validate_host_port, validate_serial};
-use crate::process::{resolve_binary, run_command_with_timeout};
+use crate::engine::EngineState;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub const TELEMETRY_EVENT_NAME: &str = "mirandro://telemetry";
 
@@ -416,14 +416,11 @@ pub fn parse_dumpsys_battery(output: &str) -> Option<BatteryTelemetry> {
     })
 }
 
-fn poll_battery_blocking(serial: &str) -> Result<BatteryTelemetry, String> {
-    let adb = resolve_binary("adb");
-    let output = run_command_with_timeout(
-        &adb,
-        ["-s", serial, "shell", "dumpsys", "battery"],
+fn poll_battery_blocking(engine: &EngineState, serial: &str) -> Result<BatteryTelemetry, String> {
+    let output = engine.run_adb(
+        &["-s", serial, "shell", "dumpsys", "battery"],
         BATTERY_CMD_TIMEOUT,
-    )
-    .map_err(|err| err.to_string())?;
+    )?;
 
     if !output.success {
         let stderr = output.stderr.trim();
@@ -440,11 +437,14 @@ fn poll_battery_blocking(serial: &str) -> Result<BatteryTelemetry, String> {
         .ok_or_else(|| "Unable to parse dumpsys battery output.".to_string())
 }
 
-fn collect_sample(target: &TelemetryTarget) -> (Option<BatteryTelemetry>, Option<u64>, Option<String>) {
+fn collect_sample(
+    engine: &EngineState,
+    target: &TelemetryTarget,
+) -> (Option<BatteryTelemetry>, Option<u64>, Option<String>) {
     let mut error_note: Option<String> = None;
 
     let battery = match target.adb_serial.as_deref() {
-        Some(serial) => match poll_battery_blocking(serial) {
+        Some(serial) => match poll_battery_blocking(engine, serial) {
             Ok(data) => Some(data),
             Err(err) => {
                 error_note = Some(err);
@@ -471,6 +471,10 @@ fn collect_sample(target: &TelemetryTarget) -> (Option<BatteryTelemetry>, Option
 
 fn run_telemetry_worker(app: AppHandle, state: TelemetryState) {
     let (lock, cvar) = &*state.inner;
+    let engine = app
+        .try_state::<EngineState>()
+        .map(|s| s.inner().clone())
+        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
 
     loop {
         let (target, generation) = {
@@ -488,7 +492,7 @@ fn run_telemetry_worker(app: AppHandle, state: TelemetryState) {
             }
         };
 
-        let (battery, ping_ms, error_note) = collect_sample(&target);
+        let (battery, ping_ms, error_note) = collect_sample(&engine, &target);
         let sampled_at = now_epoch_ms();
 
         let emitted = {

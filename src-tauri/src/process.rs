@@ -1,3 +1,4 @@
+use crate::engine::CommandSpec;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read};
@@ -98,6 +99,34 @@ pub fn new_long_lived_command<S: AsRef<OsStr>>(program: S) -> Command {
     {
         Command::new(program)
     }
+}
+
+fn apply_spec_to_command(cmd: &mut Command, spec: &CommandSpec) {
+    cmd.args(&spec.args);
+    for key in &spec.env_removals {
+        cmd.env_remove(key);
+    }
+    for (key, value) in &spec.env_overrides {
+        cmd.env(key, value);
+    }
+}
+
+/// Build a short-lived `Command` directly from a `CommandSpec` with array arguments,
+/// explicit environment overrides/removals, zero shell interpolation, and
+/// `CREATE_NO_WINDOW` on Windows.
+pub fn build_command_from_spec(spec: &CommandSpec) -> Command {
+    let mut cmd = new_command(&spec.program);
+    apply_spec_to_command(&mut cmd, spec);
+    cmd
+}
+
+/// Build a long-lived `Command` (`scrcpy`) directly from a `CommandSpec` with array arguments,
+/// explicit environment overrides/removals, zero shell interpolation, and
+/// `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP` on Windows.
+pub fn build_long_lived_command_from_spec(spec: &CommandSpec) -> Command {
+    let mut cmd = new_long_lived_command(&spec.program);
+    apply_spec_to_command(&mut cmd, spec);
+    cmd
 }
 
 /// Locate an external CLI tool (`adb`, `scrcpy`, etc.) via PATH with platform fallbacks.
@@ -238,50 +267,14 @@ fn spawn_binary_pipe_drainer<R: Read + Send + 'static>(
     rx
 }
 
-/// Run a short-lived command with an explicit timeout, bounded pipe draining,
-/// and guaranteed child reaping on timeout (zero zombies, zero pipe hangs).
-pub fn run_command_with_timeout<S, I, A>(
-    program: S,
-    args: I,
+fn run_prepared_command_with_timeout(
+    mut cmd: Command,
+    program_name: String,
     timeout: Duration,
-) -> Result<CommandOutput, ProcessError>
-where
-    S: AsRef<OsStr>,
-    I: IntoIterator<Item = A>,
-    A: AsRef<OsStr>,
-{
-    run_command_with_env_and_timeout(program, args, &[], &[], timeout)
-}
-
-/// Run a short-lived command with explicit environment overrides and removals,
-/// timeout enforcement, bounded pipe draining, and guaranteed child reaping.
-pub fn run_command_with_env_and_timeout<S, I, A>(
-    program: S,
-    args: I,
-    env_overrides: &[(String, String)],
-    env_removals: &[&str],
-    timeout: Duration,
-) -> Result<CommandOutput, ProcessError>
-where
-    S: AsRef<OsStr>,
-    I: IntoIterator<Item = A>,
-    A: AsRef<OsStr>,
-{
-    let program_ref = program.as_ref();
-    let program_name = program_ref.to_string_lossy().into_owned();
-
-    let mut cmd = new_command(program_ref);
-    cmd.args(args)
-        .stdin(Stdio::null())
+) -> Result<CommandOutput, ProcessError> {
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    for key in env_removals {
-        cmd.env_remove(key);
-    }
-    for (key, value) in env_overrides {
-        cmd.env(key, value);
-    }
 
     let mut child = cmd.spawn().map_err(|source| {
         if source.kind() == io::ErrorKind::NotFound {
@@ -343,14 +336,13 @@ where
     }
 }
 
-/// Run a short-lived command that emits binary stdout (such as `adb exec-out screencap -p`)
-/// with an explicit timeout, bounded binary pipe draining, and guaranteed child reaping.
-pub fn run_command_binary_with_timeout<S, I, A>(
+/// Run a short-lived command with an explicit timeout, bounded pipe draining,
+/// and guaranteed child reaping on timeout (zero zombies, zero pipe hangs).
+pub fn run_command_with_timeout<S, I, A>(
     program: S,
     args: I,
     timeout: Duration,
-    max_stdout_bytes: usize,
-) -> Result<BinaryCommandOutput, ProcessError>
+) -> Result<CommandOutput, ProcessError>
 where
     S: AsRef<OsStr>,
     I: IntoIterator<Item = A>,
@@ -358,10 +350,34 @@ where
 {
     let program_ref = program.as_ref();
     let program_name = program_ref.to_string_lossy().into_owned();
-
     let mut cmd = new_command(program_ref);
-    cmd.args(args)
-        .stdin(Stdio::null())
+    cmd.args(args);
+    run_prepared_command_with_timeout(cmd, program_name, timeout)
+}
+
+/// Run a short-lived `CommandSpec` with explicit environment hygiene,
+/// timeout enforcement, bounded pipe draining, and guaranteed child reaping.
+pub fn run_command_spec_with_timeout(
+    spec: &CommandSpec,
+    timeout: Duration,
+) -> Result<CommandOutput, ProcessError> {
+    let program_name = spec.program.to_string_lossy().into_owned();
+    let cmd = build_command_from_spec(spec);
+    run_prepared_command_with_timeout(cmd, program_name, timeout)
+}
+
+/// Run a short-lived `CommandSpec` that emits binary stdout (such as `adb exec-out screencap -p`)
+/// with explicit environment hygiene, timeout enforcement, bounded binary pipe draining,
+/// and guaranteed child reaping.
+pub fn run_command_spec_binary_with_timeout(
+    spec: &CommandSpec,
+    timeout: Duration,
+    max_stdout_bytes: usize,
+) -> Result<BinaryCommandOutput, ProcessError> {
+    let program_name = spec.program.to_string_lossy().into_owned();
+
+    let mut cmd = build_command_from_spec(spec);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -429,28 +445,14 @@ where
     }
 }
 
-/// Spawn a long-lived background session (`scrcpy`) with stdin redirected to null
-/// and stdout/stderr piped so the caller can stream and drain output without blocking.
-pub fn spawn_long_lived<S, I, A>(
-    program: S,
-    args: I,
-    envs: &[(&str, &OsStr)],
-) -> Result<Child, io::Error>
-where
-    S: AsRef<OsStr>,
-    I: IntoIterator<Item = A>,
-    A: AsRef<OsStr>,
-{
-    let mut cmd = new_long_lived_command(program);
-    cmd.args(args)
-        .stdin(Stdio::null())
+/// Spawn a long-lived background session (`scrcpy`) directly from a `CommandSpec`
+/// with stdin redirected to null and stdout/stderr piped so the caller can stream
+/// and drain output without blocking.
+pub fn spawn_long_lived_spec(spec: &CommandSpec) -> Result<Child, io::Error> {
+    let mut cmd = build_long_lived_command_from_spec(spec);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-
-    for (key, value) in envs {
-        cmd.env(key, value);
-    }
-
     cmd.spawn()
 }
 
@@ -527,7 +529,15 @@ mod windows_signal {
 
 #[cfg(test)]
 mod tests {
-    use super::{run_command_with_timeout, ProcessError};
+    #[cfg(unix)]
+    use super::run_command_spec_with_timeout;
+    use super::{
+        build_command_from_spec, build_long_lived_command_from_spec, run_command_with_timeout,
+        ProcessError,
+    };
+    use crate::engine::CommandSpec;
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -545,5 +555,67 @@ mod tests {
     fn enforces_command_timeout_and_reaps_child() {
         let result = run_command_with_timeout("sleep", ["5"], Duration::from_millis(120));
         assert!(matches!(result, Err(ProcessError::TimedOut { .. })));
+    }
+
+    #[test]
+    fn builds_commands_from_spec_with_array_args_and_exact_env_mutations() {
+        let spec = CommandSpec {
+            program: PathBuf::from("/bundle/engine/tool"),
+            args: vec![
+                "--window-title".to_string(),
+                "Mirandro; $(id)".to_string(),
+                "--max-fps=60".to_string(),
+            ],
+            env_overrides: vec![
+                ("ADB".to_string(), "/bundle/engine/adb".to_string()),
+                (
+                    "SCRCPY_SERVER_PATH".to_string(),
+                    "/bundle/engine/scrcpy-server".to_string(),
+                ),
+            ],
+            env_removals: vec!["STALE_ENGINE_VAR".to_string()],
+        };
+
+        for cmd in [
+            build_command_from_spec(&spec),
+            build_long_lived_command_from_spec(&spec),
+        ] {
+            assert_eq!(cmd.get_program(), OsStr::new("/bundle/engine/tool"));
+            let args: Vec<&OsStr> = cmd.get_args().collect();
+            assert_eq!(
+                args,
+                vec![
+                    OsStr::new("--window-title"),
+                    OsStr::new("Mirandro; $(id)"),
+                    OsStr::new("--max-fps=60"),
+                ]
+            );
+            let envs: Vec<(&OsStr, Option<&OsStr>)> = cmd.get_envs().collect();
+            assert!(envs.contains(&(OsStr::new("STALE_ENGINE_VAR"), None)));
+            assert!(envs.contains(&(OsStr::new("ADB"), Some(OsStr::new("/bundle/engine/adb")))));
+            assert!(envs.contains(&(
+                OsStr::new("SCRCPY_SERVER_PATH"),
+                Some(OsStr::new("/bundle/engine/scrcpy-server")),
+            )));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn runs_command_spec_applying_env_overrides_and_removals() {
+        let spec = CommandSpec {
+            program: PathBuf::from("env"),
+            args: Vec::new(),
+            env_overrides: vec![("MIRANDRO_SPEC_TEST".to_string(), "ok-value".to_string())],
+            env_removals: vec!["HOME".to_string()],
+        };
+        let output = run_command_spec_with_timeout(&spec, Duration::from_secs(2))
+            .expect("env command spec should succeed");
+        assert!(output.success);
+        assert!(output
+            .stdout
+            .lines()
+            .any(|line| line == "MIRANDRO_SPEC_TEST=ok-value"));
+        assert!(!output.stdout.lines().any(|line| line.starts_with("HOME=")));
     }
 }

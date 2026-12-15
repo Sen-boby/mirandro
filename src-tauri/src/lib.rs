@@ -13,11 +13,14 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let app = tauri::Builder::default()
+        .manage(engine::EngineState::new())
         .manage(session::AppState::new())
         .manage(apps::AppsState::new())
         .manage(telemetry::TelemetryState::new())
         .manage(tray::TrayState::new())
         .setup(|app| {
+            let resource_dir = app.path().resource_dir().ok();
+            app.state::<engine::EngineState>().set_resource_dir(resource_dir);
             tray::setup_tray(app.handle())?;
             Ok(())
         })

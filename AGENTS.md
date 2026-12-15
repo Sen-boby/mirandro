@@ -1,0 +1,19 @@
+# Mirandro — project context (read before every mission)
+
+- Native macOS app, SwiftUI, Swift 6, Universal Binary (`arm64` + `x86_64`), macOS 14.0+. No Xcode project: `scripts/build_app.sh` compiles every `Sources/*.swift` with `swiftc` and combines slices with `lipo`; `scripts/build_app.sh --fast` builds host-only for local iteration; `scripts/build_app.sh --install` copies the app to `/Applications/Mirandro.app`.
+- Core files: `Sources/App.swift` (app + MenuBarExtra), `Sources/ContentView.swift` (3 tabs: Control, Apps, Advanced), `Sources/MirandroEngine.swift` (adb/scrcpy engine, `SessionConfig`, `buildScrcpyArguments`, telemetry parser, battery poller), `Sources/MirandroStore.swift` (state + timers), `Sources/AdvancedTabView.swift` (Advanced tab), `Sources/PhonePINStore.swift` (Keychain + LocalAuthentication for phone PIN), `Sources/PhonePINSheet.swift` (save-PIN sheet). `MirandroStore` is the single `@MainActor ObservableObject` that owns state and timers. Grep for existing symbols before adding new ones; never add a second poller or timer set.
+- `adb` and `scrcpy` (verified with 5.0.1+) are installed externally via Homebrew (`/opt/homebrew/bin` or `/usr/local/bin`). `scrcpy` is launched through `/usr/bin/script -q -F /tmp/mirandro.log`; its PID is stored in `/tmp/mirandro.pid`. Stop = `SIGTERM` first (~2.5 s), `SIGKILL` only after that.
+- Connection modes: USB and Wi-Fi (ADB over TCP/IP) as the primary flow, with optional Tailscale mode for remote access.
+- UI strings are concise, honest English. Follow the Native macOS Anti-Slop Quality Gate: calm dark palette, 1px Divider, 6-8 pt radius, emerald = active/start, soft red = stop/record, amber = warning, `.monospacedDigit()` for numbers, `.accessibilityLabel` on icon-only buttons, honor `accessibilityReduceMotion`.
+- Run `adb`/`tailscale`/other external commands asynchronously with timeouts; never block the main thread.
+- Verify every `scrcpy` flag against `scrcpy --help` (saved copy: `docs/scrcpy-help.txt`; regenerate if missing) before using it.
+- Never commit or log secrets (`adbkey`, PINs, personal IPs, or device serials).
+- Finish each mission with a passing build, a short summary of what changed, and one git commit.
+- Auto-reconnect: `stopRequestedByUser` marks an intentional stop; anything that stops or restarts `scrcpy` on purpose must set it first, otherwise the session is treated as a drop and relaunched.
+- Protected package: never offer or run force-stop / clear data / uninstall on `com.tailscale.ipn` (it may be the user's remote link to the device).
+- `Sources/MirandroStatusFile.swift` — Application Support file helper (atomic temp+rename, chmod 600) and fixed-schema `status.json` writer with JSON nulls; written from existing ticks (on state change, max every 10 s) plus `appRunning: false` on quit.
+- `Sources/MirandroHistory.swift` — JSONL session history store (append, launch trim 90 days / 5 MB, clear), per-session running aggregates, 7-day summary, and 3-section Markdown export; never stores PINs or keys.
+- `Sources/MirandroHistoryViews.swift` — History sheet (last 30 sessions) and Markdown export sheet (range picker + `NSSavePanel`) for the History section in Advanced.
+- `scripts/mirandro` — bash + `/usr/bin/python3` CLI (`status`, `status --json`, `get`, `battery`, `open`, `start|stop|screenshot`, `help`); `scripts/build_app.sh` copies it to `Mirandro.app/Contents/Resources/mirandro` and `--install` symlinks `~/.local/bin/mirandro`.
+- `~/Library/Application Support/Mirandro/status.json` — runtime status (0600); CLI exits 2 if missing or if `appRunning` is true and `updatedAt` > 30 s old.
+- `~/Library/Application Support/Mirandro/history/events.jsonl` — runtime JSON Lines event log (folder 0700, file 0600); hooks live in `MirandroStore`/`MirandroEngine`; no per-sample logging and no secrets.

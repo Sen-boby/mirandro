@@ -1,0 +1,18 @@
+# macOS artifacts
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Build outputs
+dist/
+.build/
+*.app
+*.dSYM
+*.iconset
+
+# Runtime logs & temporary files
+*.log
+*.pid
+
+# Personal local notes
+docs/rekap_*

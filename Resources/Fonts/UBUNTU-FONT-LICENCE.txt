@@ -1,0 +1,23 @@
+Ubuntu Font Family Attribution & License Notice
+===============================================
+
+Bundled font files:
+  - Ubuntu-Regular.ttf
+  - Ubuntu-Italic.ttf
+  - Ubuntu-Light.ttf
+  - Ubuntu-LightItalic.ttf
+  - Ubuntu-Medium.ttf
+  - Ubuntu-MediumItalic.ttf
+  - Ubuntu-Bold.ttf
+  - Ubuntu-BoldItalic.ttf
+
+Font version: 0.83
+Copyright: Copyright 2011 Canonical Ltd.
+License: Ubuntu Font Licence 1.0 (UFL-1.0)
+Official license text: https://ubuntu.com/legal/font-licence
+
+Notes:
+  - The Ubuntu Font Family is distributed under the Ubuntu Font Licence 1.0.
+    Refer to the official URL above for the full terms and conditions.
+  - Optional font variants such as Ubuntu Mono are not bundled in Mirandro;
+    when absent, Mirandro falls back cleanly to the macOS system monospace font.

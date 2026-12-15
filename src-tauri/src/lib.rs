@@ -20,13 +20,23 @@ pub fn run() {
         .manage(tray::TrayState::new())
         .setup(|app| {
             let resource_dir = app.path().resource_dir().ok();
-            app.state::<engine::EngineState>().set_resource_dir(resource_dir);
+            let saved_preference = app
+                .path()
+                .app_config_dir()
+                .ok()
+                .map(|dir| engine::load_engine_preference(&dir))
+                .unwrap_or_default();
+            let engine_state = app.state::<engine::EngineState>();
+            engine_state.set_resource_dir(resource_dir);
+            engine_state.set_preference(saved_preference);
             tray::setup_tray(app.handle())?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             dependencies::check_dependencies,
             engine::get_engine_status,
+            engine::set_engine_preference,
+            engine::recheck_engine_status,
             adb::list_devices,
             adb::probe_tcp,
             adb::enable_tcpip,

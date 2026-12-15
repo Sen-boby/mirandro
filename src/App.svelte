@@ -14,6 +14,8 @@
     AdbDevice,
     CustomQualityConfig,
     DependencyStatus,
+    EnginePreference,
+    EngineStatus,
     MirrorConfig,
     MirrorMode,
     QualityPreset,
@@ -32,10 +34,13 @@
   // Navigation
   let activeTab = $state<TabId>('control');
 
-  // Dependencies
+  // Dependencies & Engine runtime status
   let deps = $state<DependencyStatus | null>(null);
   let depsLoading = $state(true);
   let depsError = $state<string | null>(null);
+  let engineStatus = $state<EngineStatus | null>(null);
+  let recheckingEngine = $state(false);
+  let engineError = $state<string | null>(null);
 
   // ADB devices
   let devices = $state<AdbDevice[]>([]);
@@ -98,8 +103,20 @@
     error: null,
   });
 
-  let depsReady = $derived(Boolean(deps?.scrcpy_found && deps?.adb_found));
-  let missingDeps = $derived(Boolean(deps && (!deps.scrcpy_found || !deps.adb_found)));
+  let scrcpyAvailable = $derived(
+    engineStatus ? engineStatus.scrcpyAvailable : Boolean(deps?.scrcpy_found)
+  );
+  let adbAvailable = $derived(
+    engineStatus ? engineStatus.adbAvailable : Boolean(deps?.adb_found)
+  );
+  let depsReady = $derived(scrcpyAvailable && adbAvailable);
+  let missingDeps = $derived(
+    engineStatus !== null
+      ? engineStatus.activeSource === 'unavailable' ||
+          !engineStatus.scrcpyAvailable ||
+          !engineStatus.adbAvailable
+      : Boolean(deps && (!deps.scrcpy_found || !deps.adb_found))
+  );
 
   let selectedDevice = $derived(
     selectedSerial ? devices.find((d) => d.serial === selectedSerial) ?? null : null
@@ -222,7 +239,7 @@
   );
 
   let canTakeScreenshot = $derived(
-    Boolean(deps?.adb_found && selectedDevice && selectedDevice.state === 'device')
+    Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
   );
 
   let osName = $derived.by(() => {
@@ -270,7 +287,7 @@
   $effect(() => {
     const readySerial =
       selectedDevice && selectedDevice.state === 'device' ? selectedDevice.serial : null;
-    const adbReady = Boolean(deps?.adb_found);
+    const adbReady = adbAvailable;
 
     if (!adbReady) {
       return;
@@ -289,6 +306,16 @@
       });
   });
 
+  function syncDepsFromEngineStatus(status: EngineStatus) {
+    deps = {
+      scrcpy_found: status.scrcpyAvailable,
+      scrcpy_version: status.scrcpyVersion,
+      adb_found: status.adbAvailable,
+      adb_version: status.adbVersion,
+      os: deps?.os ?? '',
+    };
+  }
+
   async function refreshDependencies() {
     depsLoading = true;
     depsError = null;
@@ -297,6 +324,68 @@
     } catch (err) {
       depsError = formatError(err) || 'Unable to verify external tools.';
     } finally {
+      depsLoading = false;
+    }
+  }
+
+  async function loadEngineStatus() {
+    recheckingEngine = true;
+    engineError = null;
+    try {
+      const status = await invoke<EngineStatus>('get_engine_status');
+      engineStatus = status;
+      syncDepsFromEngineStatus(status);
+    } catch (err) {
+      engineError = formatError(err) || 'Unable to read engine status.';
+    } finally {
+      recheckingEngine = false;
+    }
+  }
+
+  async function handleSetEnginePreference(preference: EnginePreference) {
+    if (recheckingEngine || engineStatus?.preference === preference) {
+      return;
+    }
+
+    recheckingEngine = true;
+    engineError = null;
+    depsError = null;
+    try {
+      const status = await invoke<EngineStatus>('set_engine_preference', { preference });
+      engineStatus = status;
+      syncDepsFromEngineStatus(status);
+      if (status.adbAvailable) {
+        await refreshDevices();
+      }
+    } catch (err) {
+      engineError = formatError(err) || 'Unable to update engine preference.';
+    } finally {
+      recheckingEngine = false;
+    }
+  }
+
+  async function handleRecheckEngine() {
+    if (recheckingEngine) {
+      return;
+    }
+
+    recheckingEngine = true;
+    depsLoading = true;
+    engineError = null;
+    depsError = null;
+    try {
+      const status = await invoke<EngineStatus>('recheck_engine_status');
+      engineStatus = status;
+      syncDepsFromEngineStatus(status);
+      if (status.adbAvailable) {
+        await refreshDevices();
+      }
+    } catch (err) {
+      const msg = formatError(err) || 'Unable to recheck engine status.';
+      engineError = msg;
+      depsError = msg;
+    } finally {
+      recheckingEngine = false;
       depsLoading = false;
     }
   }
@@ -551,7 +640,8 @@
 
   async function refreshAll() {
     await refreshDependencies();
-    if (deps?.adb_found) {
+    await loadEngineStatus();
+    if (engineStatus?.adbAvailable ?? deps?.adb_found) {
       await refreshDevices();
     }
   }
@@ -631,11 +721,12 @@
       {devices}
       {selectedSerial}
       {devicesLoading}
-      adbFound={Boolean(deps?.adb_found)}
+      adbFound={adbAvailable}
       {canTakeScreenshot}
       {screenshotBusy}
       {session}
       {osName}
+      {engineStatus}
       onSelectSerial={(serial) => {
         selectedSerial = serial;
       }}
@@ -653,9 +744,9 @@
         role="alert"
       >
         <span>
-          Missing external tool ({!deps?.scrcpy_found && !deps?.adb_found
+          Missing external tool ({!scrcpyAvailable && !adbAvailable
             ? 'scrcpy & adb'
-            : !deps?.scrcpy_found
+            : !scrcpyAvailable
               ? 'scrcpy'
               : 'adb'}):
           <code class="ml-1 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
@@ -664,11 +755,11 @@
         </span>
         <button
           type="button"
-          onclick={refreshAll}
-          disabled={depsLoading}
-          class="rounded-md border border-amber-400/30 bg-surface-base/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-surface-base"
+          onclick={handleRecheckEngine}
+          disabled={recheckingEngine || depsLoading}
+          class="rounded-md border border-amber-400/30 bg-surface-base/60 px-2.5 py-0.5 text-[11px] font-medium text-amber-100 transition-colors hover:bg-surface-base disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {depsLoading ? 'Checking...' : 'Recheck'}
+          {recheckingEngine || depsLoading ? 'Checking...' : 'Recheck'}
         </button>
       </div>
     {:else if depsError}
@@ -696,7 +787,7 @@
         {devicesLoading}
         {devicesError}
         {selectedSerial}
-        adbFound={Boolean(deps?.adb_found)}
+        adbFound={adbAvailable}
         {quality}
         {customMaxSize}
         {customBitRate}
@@ -761,14 +852,14 @@
     {:else if activeTab === 'apps'}
       <AppsTab
         {selectedDevice}
-        adbFound={Boolean(deps?.adb_found)}
-        scrcpyFound={Boolean(deps?.scrcpy_found)}
+        adbFound={adbAvailable}
+        scrcpyFound={scrcpyAvailable}
         buildLaunchConfig={buildMirrorConfig}
       />
     {:else if activeTab === 'files'}
       <FilesTab
         {selectedDevice}
-        adbFound={Boolean(deps?.adb_found)}
+        adbFound={adbAvailable}
         {defaultScreenshotsDir}
         {lastScreenshotPath}
         {screenshotBusy}
@@ -784,6 +875,9 @@
         {depsLoading}
         {depsError}
         {missingDeps}
+        {engineStatus}
+        {recheckingEngine}
+        {engineError}
         installHint={currentInstallHint}
         {osName}
         {wifiHost}
@@ -815,7 +909,8 @@
           recordOpenError = null;
         }}
         onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
-        onRecheckDeps={refreshAll}
+        onSetEnginePreference={handleSetEnginePreference}
+        onRecheckEngine={handleRecheckEngine}
       />
     {/if}
 

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { AdbDevice, SessionSnapshot } from '../types';
+  import type { AdbDevice, EngineStatus, SessionSnapshot } from '../types';
 
   interface Props {
     devices: AdbDevice[];
@@ -10,6 +10,7 @@
     screenshotBusy: boolean;
     session: SessionSnapshot;
     osName: string;
+    engineStatus: EngineStatus | null;
     onSelectSerial: (serial: string | null) => void;
     onRefreshDevices: () => void;
     onTakeScreenshot: () => void;
@@ -24,6 +25,7 @@
     screenshotBusy,
     session,
     osName,
+    engineStatus,
     onSelectSerial,
     onRefreshDevices,
     onTakeScreenshot,
@@ -62,6 +64,48 @@
     }
   });
 
+  let engineBadge = $derived.by(() => {
+    if (!engineStatus) {
+      return {
+        label: 'Checking',
+        dot: 'bg-zinc-500',
+        pill: 'border-white/[0.08] bg-surface-card text-zinc-400',
+        title: 'Checking engine binaries',
+      };
+    }
+
+    switch (engineStatus.activeSource) {
+      case 'bundled':
+        return {
+          label: 'Bundled',
+          dot: 'bg-emerald-400',
+          pill: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+          title: 'Using bundled scrcpy and adb binaries',
+        };
+      case 'system_path':
+        return engineStatus.fallbackReason
+          ? {
+              label: 'System PATH',
+              dot: 'bg-amber-400',
+              pill: 'border-amber-500/30 bg-amber-500/15 text-amber-200',
+              title: `Bundled fallback: ${engineStatus.fallbackReason}`,
+            }
+          : {
+              label: 'System PATH',
+              dot: 'bg-emerald-400',
+              pill: 'border-white/[0.1] bg-surface-card text-zinc-200',
+              title: 'Using scrcpy and adb from system PATH',
+            };
+      case 'unavailable':
+        return {
+          label: 'Unavailable',
+          dot: 'bg-rose-400',
+          pill: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+          title: engineStatus.errorMessage ?? 'No working scrcpy/adb engine available',
+        };
+    }
+  });
+
   function formatDeviceOption(device: AdbDevice): string {
     const name = device.model ? `${device.model} (${device.serial})` : device.serial;
     const transport = device.transport === 'usb' ? 'USB' : 'Wi-Fi';
@@ -86,6 +130,16 @@
       aria-label="Detected operating system"
     >
       {osName}
+    </span>
+    <span
+      class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium {engineBadge.pill}"
+      role="status"
+      aria-live="polite"
+      aria-label="Active engine source: {engineBadge.label}"
+      title={engineBadge.title}
+    >
+      <span class="h-1.5 w-1.5 shrink-0 rounded-full {engineBadge.dot}" aria-hidden="true"></span>
+      <span>{engineBadge.label}</span>
     </span>
   </div>
 

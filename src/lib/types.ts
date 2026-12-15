@@ -6,6 +6,23 @@ export interface DependencyStatus {
   os: string;
 }
 
+export type EnginePreference = 'auto' | 'system_path';
+
+export type EngineSource = 'bundled' | 'system_path' | 'unavailable';
+
+export interface EngineStatus {
+  preference: EnginePreference;
+  activeSource: EngineSource;
+  scrcpyAvailable: boolean;
+  adbAvailable: boolean;
+  scrcpyVersion: string | null;
+  adbVersion: string | null;
+  scrcpyPath: string | null;
+  adbPath: string | null;
+  fallbackReason: string | null;
+  errorMessage: string | null;
+}
+
 export type DeviceTransport = 'usb' | 'wifi';
 
 export interface AdbDevice {

@@ -7,8 +7,52 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tauri::Manager;
 
 const ENGINE_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+pub const ENGINE_SETTINGS_FILENAME: &str = "engine-settings.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EngineSettingsFile {
+    #[serde(default)]
+    preference: EnginePreference,
+}
+
+pub fn engine_settings_path(config_dir: &Path) -> PathBuf {
+    config_dir.join(ENGINE_SETTINGS_FILENAME)
+}
+
+/// Load the persisted `EnginePreference` from `config_dir/engine-settings.json`.
+/// Falls back cleanly to `EnginePreference::Auto` when missing, unreadable, or corrupt.
+pub fn load_engine_preference(config_dir: &Path) -> EnginePreference {
+    let path = engine_settings_path(config_dir);
+    let contents = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(_) => return EnginePreference::Auto,
+    };
+
+    serde_json::from_str::<EngineSettingsFile>(&contents)
+        .map(|settings| settings.preference)
+        .unwrap_or(EnginePreference::Auto)
+}
+
+/// Persist `EnginePreference` as JSON inside `config_dir/engine-settings.json`.
+pub fn save_engine_preference(
+    config_dir: &Path,
+    preference: EnginePreference,
+) -> Result<(), String> {
+    std::fs::create_dir_all(config_dir)
+        .map_err(|err| format!("Failed to create config directory: {err}"))?;
+
+    let payload = EngineSettingsFile { preference };
+    let serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|err| format!("Failed to serialize engine preference: {err}"))?;
+
+    let path = engine_settings_path(config_dir);
+    std::fs::write(&path, format!("{serialized}\n"))
+        .map_err(|err| format!("Failed to save engine preference: {err}"))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -758,9 +802,40 @@ pub async fn get_engine_status(
     engine: tauri::State<'_, EngineState>,
 ) -> Result<EngineStatus, String> {
     let engine_state = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || engine_state.refresh_status())
+    tauri::async_runtime::spawn_blocking(move || engine_state.active_status())
         .await
         .map_err(|err| format!("Failed to resolve engine status: {err}"))
+}
+
+#[tauri::command]
+pub async fn set_engine_preference(
+    app: tauri::AppHandle,
+    engine: tauri::State<'_, EngineState>,
+    preference: EnginePreference,
+) -> Result<EngineStatus, String> {
+    let config_dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|err| format!("Failed to resolve app config directory: {err}"))?;
+    let engine_state = engine.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        save_engine_preference(&config_dir, preference)?;
+        engine_state.set_preference(preference);
+        Ok(engine_state.refresh_status())
+    })
+    .await
+    .map_err(|err| format!("Failed to update engine preference: {err}"))?
+}
+
+#[tauri::command]
+pub async fn recheck_engine_status(
+    engine: tauri::State<'_, EngineState>,
+) -> Result<EngineStatus, String> {
+    let engine_state = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine_state.refresh_status())
+        .await
+        .map_err(|err| format!("Failed to recheck engine status: {err}"))
 }
 
 #[cfg(test)]
@@ -1338,5 +1413,57 @@ mod tests {
             let guard = manager.inner.lock().unwrap();
             assert_eq!(guard.runtime.probe.bundled_probe_count.load(Ordering::SeqCst), 4);
         }
+    }
+
+    fn make_temp_config_dir(label: &str) -> PathBuf {
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "mirandro-engine-settings-test-{}-{}-{}",
+            std::process::id(),
+            label,
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn engine_preference_persists_round_trip_in_temp_dir() {
+        let dir = make_temp_config_dir("roundtrip");
+        assert!(!dir.exists());
+
+        super::save_engine_preference(&dir, EnginePreference::SystemPath)
+            .expect("saving SystemPath preference should succeed");
+        assert!(super::engine_settings_path(&dir).is_file());
+        assert_eq!(
+            super::load_engine_preference(&dir),
+            EnginePreference::SystemPath
+        );
+
+        super::save_engine_preference(&dir, EnginePreference::Auto)
+            .expect("saving Auto preference should succeed");
+        assert_eq!(super::load_engine_preference(&dir), EnginePreference::Auto);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_engine_preference_file_falls_back_to_auto() {
+        let dir = make_temp_config_dir("missing");
+        assert_eq!(super::load_engine_preference(&dir), EnginePreference::Auto);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_engine_preference_file_falls_back_to_auto() {
+        let dir = make_temp_config_dir("corrupt");
+        std::fs::create_dir_all(&dir).expect("should create temp test dir");
+        std::fs::write(super::engine_settings_path(&dir), "{ not valid json !!!")
+            .expect("should write corrupt settings file");
+
+        assert_eq!(super::load_engine_preference(&dir), EnginePreference::Auto);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,11 +1,20 @@
 <script lang="ts">
-  import type { AdbDevice, DependencyStatus, WifiNotice } from '../types';
+  import type {
+    AdbDevice,
+    DependencyStatus,
+    EnginePreference,
+    EngineStatus,
+    WifiNotice,
+  } from '../types';
 
   interface Props {
     deps: DependencyStatus | null;
     depsLoading: boolean;
     depsError: string | null;
     missingDeps: boolean;
+    engineStatus: EngineStatus | null;
+    recheckingEngine: boolean;
+    engineError: string | null;
     installHint: string;
     osName: string;
     wifiHost: string;
@@ -27,7 +36,8 @@
     onChangeCustomRecordDir: (value: string) => void;
     onResetRecordDir: () => void;
     onOpenRecordFolder: (path: string) => void;
-    onRecheckDeps: () => void;
+    onSetEnginePreference: (preference: EnginePreference) => void;
+    onRecheckEngine: () => void;
   }
 
   let {
@@ -35,6 +45,9 @@
     depsLoading,
     depsError,
     missingDeps,
+    engineStatus,
+    recheckingEngine,
+    engineError,
     installHint,
     osName,
     wifiHost,
@@ -56,10 +69,58 @@
     onChangeCustomRecordDir,
     onResetRecordDir,
     onOpenRecordFolder,
-    onRecheckDeps,
+    onSetEnginePreference,
+    onRecheckEngine,
   }: Props = $props();
 
   let activeRecordDir = $derived(customRecordDir.trim() || defaultRecordDir);
+  let activePreference = $derived<EnginePreference>(engineStatus?.preference ?? 'auto');
+  let scrcpyAvailable = $derived(
+    engineStatus ? engineStatus.scrcpyAvailable : Boolean(deps?.scrcpy_found)
+  );
+  let adbAvailable = $derived(
+    engineStatus ? engineStatus.adbAvailable : Boolean(deps?.adb_found)
+  );
+  let scrcpyVersion = $derived(engineStatus?.scrcpyVersion ?? deps?.scrcpy_version ?? null);
+  let adbVersion = $derived(engineStatus?.adbVersion ?? deps?.adb_version ?? null);
+  let combinedEngineError = $derived(engineError ?? depsError);
+
+  let activeSourceBadge = $derived.by(() => {
+    if (!engineStatus) {
+      return {
+        label: 'Checking',
+        dot: 'bg-zinc-500',
+        pill: 'border-white/[0.08] bg-surface-card text-zinc-400',
+      };
+    }
+
+    switch (engineStatus.activeSource) {
+      case 'bundled':
+        return {
+          label: 'Bundled',
+          dot: 'bg-emerald-400',
+          pill: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-300',
+        };
+      case 'system_path':
+        return engineStatus.fallbackReason
+          ? {
+              label: 'System PATH',
+              dot: 'bg-amber-400',
+              pill: 'border-amber-500/30 bg-amber-500/15 text-amber-200',
+            }
+          : {
+              label: 'System PATH',
+              dot: 'bg-emerald-400',
+              pill: 'border-white/[0.1] bg-surface-card text-zinc-200',
+            };
+      case 'unavailable':
+        return {
+          label: 'Unavailable',
+          dot: 'bg-rose-400',
+          pill: 'border-rose-500/30 bg-rose-500/15 text-rose-300',
+        };
+    }
+  });
 </script>
 
 <div
@@ -124,7 +185,7 @@
           type="button"
           onclick={onConnectWifi}
           disabled={wifiBusy !== null ||
-            !deps?.adb_found ||
+            !adbAvailable ||
             !wifiHost.trim() ||
             parsedWifiPort === null}
           class="rounded-md border border-emerald-500/30 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
@@ -136,7 +197,7 @@
           type="button"
           onclick={onEnableTcpip}
           disabled={wifiBusy !== null ||
-            !deps?.adb_found ||
+            !adbAvailable ||
             !readyUsbDevice ||
             parsedWifiPort === null}
           title={readyUsbDevice
@@ -249,14 +310,23 @@
     </div>
   </section>
 
-  <!-- System Dependencies -->
+  <!-- Engine Source -->
   <section
     class="rounded-lg border border-white/[0.08] bg-surface-elevated"
-    aria-labelledby="deps-heading"
+    aria-labelledby="engine-source-heading"
   >
-    <div class="flex items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-2.5">
-      <div class="flex items-center gap-2">
-        <h2 id="deps-heading" class="text-sm font-medium text-zinc-100">System Dependencies</h2>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] px-4 py-2.5">
+      <div class="flex flex-wrap items-center gap-2">
+        <h2 id="engine-source-heading" class="text-sm font-medium text-zinc-100">Engine Source</h2>
+        <span
+          class="inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium {activeSourceBadge.pill}"
+          role="status"
+          aria-live="polite"
+          aria-label="Active engine source: {activeSourceBadge.label}"
+        >
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full {activeSourceBadge.dot}" aria-hidden="true"></span>
+          <span>{activeSourceBadge.label}</span>
+        </span>
         <span
           class="rounded-md border border-white/[0.08] bg-surface-card px-2 py-0.5 text-[11px] text-zinc-400"
         >
@@ -266,71 +336,162 @@
 
       <button
         type="button"
-        onclick={onRecheckDeps}
-        disabled={depsLoading}
-        aria-label="Recheck system dependencies"
-        class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-300 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+        onclick={onRecheckEngine}
+        disabled={recheckingEngine}
+        aria-label="Recheck Engine"
+        class="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-surface-card px-2.5 py-1 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
       >
-        {depsLoading ? 'Checking...' : 'Recheck'}
+        {recheckingEngine ? 'Rechecking...' : 'Recheck Engine'}
       </button>
     </div>
 
-    <div class="flex flex-wrap items-center gap-x-6 gap-y-2 px-4 py-3 text-xs">
-      <div class="flex items-center gap-2">
-        <span
-          class="h-1.5 w-1.5 rounded-full {depsLoading && !deps
-            ? 'bg-zinc-500'
-            : deps?.scrcpy_found
-              ? 'bg-emerald-400'
-              : 'bg-rose-400'}"
-        ></span>
-        <span class="font-mono font-medium text-zinc-200">scrcpy</span>
-        <span class="font-mono text-zinc-400 tabular-nums">
-          {#if depsLoading && !deps}
-            checking...
-          {:else if deps?.scrcpy_found}
-            {deps.scrcpy_version ?? 'found'}
-          {:else}
-            missing
-          {/if}
+    <div class="space-y-3 p-4">
+      <!-- Preference Segmented Control -->
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <span id="engine-preference-label" class="text-xs text-zinc-400">
+          Binary resolution mode
         </span>
+        <div
+          role="radiogroup"
+          aria-labelledby="engine-preference-label"
+          class="inline-flex rounded-md border border-white/[0.08] bg-surface-base p-0.5"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={activePreference === 'auto'}
+            disabled={recheckingEngine}
+            onclick={() => onSetEnginePreference('auto')}
+            class="rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50 {activePreference ===
+            'auto'
+              ? 'bg-emerald-500/20 text-emerald-200'
+              : 'text-zinc-400 hover:text-zinc-200'}"
+          >
+            Auto (Bundled)
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={activePreference === 'system_path'}
+            disabled={recheckingEngine}
+            onclick={() => onSetEnginePreference('system_path')}
+            class="rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50 {activePreference ===
+            'system_path'
+              ? 'bg-emerald-500/20 text-emerald-200'
+              : 'text-zinc-400 hover:text-zinc-200'}"
+          >
+            System PATH
+          </button>
+        </div>
       </div>
 
-      <div class="flex items-center gap-2">
-        <span
-          class="h-1.5 w-1.5 rounded-full {depsLoading && !deps
-            ? 'bg-zinc-500'
-            : deps?.adb_found
-              ? 'bg-emerald-400'
-              : 'bg-rose-400'}"
-        ></span>
-        <span class="font-mono font-medium text-zinc-200">adb</span>
-        <span class="font-mono text-zinc-400 tabular-nums">
-          {#if depsLoading && !deps}
-            checking...
-          {:else if deps?.adb_found}
-            {deps.adb_version ?? 'found'}
-          {:else}
-            missing
+      <!-- Detected Binaries -->
+      <div class="divide-y divide-white/[0.06] border-t border-white/[0.06] pt-2 text-xs">
+        <div class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+          <div class="flex items-center gap-2">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+                ? 'bg-zinc-500'
+                : scrcpyAvailable
+                  ? 'bg-emerald-400'
+                  : 'bg-rose-400'}"
+              aria-hidden="true"
+            ></span>
+            <span class="font-mono font-medium text-zinc-200">scrcpy</span>
+            <span class="font-mono text-zinc-300 tabular-nums">
+              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+                checking...
+              {:else if scrcpyAvailable}
+                {scrcpyVersion ?? 'available'}
+              {:else}
+                unavailable
+              {/if}
+            </span>
+          </div>
+          {#if engineStatus?.scrcpyPath}
+            <span
+              class="max-w-[320px] truncate font-mono text-[11px] text-zinc-500"
+              title={engineStatus.scrcpyPath}
+            >
+              {engineStatus.scrcpyPath}
+            </span>
           {/if}
-        </span>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 py-1.5">
+          <div class="flex items-center gap-2">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+                ? 'bg-zinc-500'
+                : adbAvailable
+                  ? 'bg-emerald-400'
+                  : 'bg-rose-400'}"
+              aria-hidden="true"
+            ></span>
+            <span class="font-mono font-medium text-zinc-200">adb</span>
+            <span class="font-mono text-zinc-300 tabular-nums">
+              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+                checking...
+              {:else if adbAvailable}
+                {adbVersion ?? 'available'}
+              {:else}
+                unavailable
+              {/if}
+            </span>
+          </div>
+          {#if engineStatus?.adbPath}
+            <span
+              class="max-w-[320px] truncate font-mono text-[11px] text-zinc-500"
+              title={engineStatus.adbPath}
+            >
+              {engineStatus.adbPath}
+            </span>
+          {/if}
+        </div>
       </div>
+
+      <!-- Fallback Notice -->
+      {#if engineStatus?.fallbackReason}
+        <div
+          class="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          role="status"
+        >
+          Bundled fallback: {engineStatus.fallbackReason}
+        </div>
+      {/if}
+
+      <!-- Unavailable / IPC Error Banner -->
+      {#if engineStatus?.activeSource === 'unavailable' && engineStatus.errorMessage}
+        <div
+          class="space-y-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          role="alert"
+        >
+          <p>{engineStatus.errorMessage}</p>
+          <p class="text-[11px] text-rose-200/90">
+            Install on PATH and click Recheck Engine:
+            <code class="ml-1 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-rose-100">
+              {installHint}
+            </code>
+          </p>
+        </div>
+      {:else if combinedEngineError}
+        <div
+          class="rounded-md border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+          role="alert"
+        >
+          {combinedEngineError}
+        </div>
+      {:else if missingDeps}
+        <div
+          class="rounded-md border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+          role="status"
+        >
+          Install missing tools and click Recheck Engine:
+          <code class="ml-1.5 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
+            {installHint}
+          </code>
+        </div>
+      {/if}
     </div>
-
-    {#if depsError}
-      <div
-        class="border-t border-white/[0.08] bg-rose-500/10 px-4 py-2 text-xs text-rose-200"
-        role="alert"
-      >
-        {depsError}
-      </div>
-    {:else if missingDeps}
-      <div class="border-t border-white/[0.08] bg-amber-500/10 px-4 py-2 text-xs text-amber-200">
-        Install missing tools and click Recheck:
-        <code class="ml-1.5 rounded bg-surface-base px-1.5 py-0.5 font-mono text-[11px] text-amber-100">
-          {installHint}
-        </code>
-      </div>
-    {/if}
   </section>
 </div>

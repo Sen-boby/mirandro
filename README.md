@@ -2,10 +2,7 @@
 
 Mirandro is a lightweight, native SwiftUI macOS GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy). Built with pure Swift and no Electron or Xcode project overhead, it turns `scrcpy` and `adb` into a calm, menu-bar-ready desktop companion for mirroring, controlling, and managing Android devices over USB, Wi-Fi, or Tailscale.
 
-<!-- Screenshots
-![Mirandro Control](docs/screenshot-control.png)
-![Mirandro Apps](docs/screenshot-apps.png)
--->
+![Mirandro Control Tab](docs/screenshot-control.png)
 
 ## Key Features
 

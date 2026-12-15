@@ -77,6 +77,7 @@ export interface MirrorConfig {
   turn_screen_off: boolean;
   stay_awake: boolean;
   audio_enabled: boolean;
+  camera_audio: boolean;
   record_enabled: boolean;
   record_dir: string | null;
   record_path: string | null;

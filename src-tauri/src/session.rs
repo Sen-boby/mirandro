@@ -23,6 +23,8 @@ const STOP_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
 const LIVE_FALLBACK_DELAY: Duration = Duration::from_millis(1500);
 const DEFAULT_ADB_TCP_PORT: u16 = 5555;
+const ADB_SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
+const BRIGHTNESS_RESTORE_DELAY: Duration = Duration::from_millis(350);
 
 const CUSTOM_DEFAULT_MAX_SIZE: u32 = 1280;
 const CUSTOM_DEFAULT_BIT_RATE: &str = "4M";
@@ -92,6 +94,8 @@ pub struct MirrorConfig {
     pub stay_awake: bool,
     pub audio_enabled: bool,
     #[serde(default)]
+    pub camera_audio: bool,
+    #[serde(default)]
     pub record_enabled: bool,
     #[serde(default)]
     pub record_dir: Option<String>,
@@ -134,12 +138,26 @@ struct LaunchSpec {
     telemetry_target: TelemetryTarget,
     recording_path: Option<String>,
     mirror_mode: MirrorMode,
+    turn_screen_off: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BrightnessSnapshot {
+    mode: Option<u32>,
+    level: Option<u32>,
+}
+
+struct BrightnessRestoreContext {
+    engine: EngineState,
+    serial: String,
+    snapshot: BrightnessSnapshot,
 }
 
 struct ActiveSession {
     session_id: u64,
     child: Arc<Mutex<Option<Child>>>,
     stop_requested: Arc<AtomicBool>,
+    brightness_restore: Mutex<Option<BrightnessRestoreContext>>,
 }
 
 struct SessionStateInner {
@@ -466,7 +484,12 @@ pub fn build_scrcpy_args(config: &MirrorConfig) -> Result<Vec<String>, String> {
         }
     }
 
-    if !config.audio_enabled {
+    let should_mute_audio = if config.mirror_mode.is_camera() {
+        !config.camera_audio
+    } else {
+        !config.audio_enabled
+    };
+    if should_mute_audio {
         args.push("--no-audio".to_string());
     }
 
@@ -500,7 +523,76 @@ fn build_launch_spec(app: &AppHandle, config: &MirrorConfig) -> Result<LaunchSpe
         telemetry_target: target.telemetry_target,
         recording_path: resolved_record_path,
         mirror_mode: config.mirror_mode,
+        turn_screen_off: config.turn_screen_off,
     })
+}
+
+/// Parse an Android `settings get system screen_brightness*` value as a non-negative integer.
+/// Supports both 8-bit (`0..255`) and high-bit ROM scales (such as MIUI `0..4095`), rejecting
+/// `"null"`, empty strings, negative numbers, and non-numeric outputs.
+pub(crate) fn parse_brightness_setting(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || !trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    trimmed.parse::<u32>().ok()
+}
+
+fn read_system_setting_u32(engine: &EngineState, serial: &str, key: &str) -> Option<u32> {
+    let output = engine
+        .run_adb(
+            &["-s", serial, "shell", "settings", "get", "system", key],
+            ADB_SETTINGS_TIMEOUT,
+        )
+        .ok()?;
+    if !output.success {
+        return None;
+    }
+    parse_brightness_setting(&output.stdout)
+}
+
+fn capture_brightness_snapshot(engine: &EngineState, serial: &str) -> Option<BrightnessSnapshot> {
+    let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode");
+    let level = read_system_setting_u32(engine, serial, "screen_brightness");
+    if mode.is_none() && level.is_none() {
+        return None;
+    }
+    Some(BrightnessSnapshot { mode, level })
+}
+
+fn put_system_setting_u32(engine: &EngineState, serial: &str, key: &str, value: u32) {
+    let value_str = value.to_string();
+    let _ = engine.run_adb(
+        &[
+            "-s",
+            serial,
+            "shell",
+            "settings",
+            "put",
+            "system",
+            key,
+            value_str.as_str(),
+        ],
+        ADB_SETTINGS_TIMEOUT,
+    );
+}
+
+fn restore_brightness_blocking(ctx: BrightnessRestoreContext) {
+    thread::sleep(BRIGHTNESS_RESTORE_DELAY);
+    if let Some(mode) = ctx.snapshot.mode {
+        put_system_setting_u32(&ctx.engine, &ctx.serial, "screen_brightness_mode", mode);
+    }
+    if let Some(level) = ctx.snapshot.level {
+        put_system_setting_u32(&ctx.engine, &ctx.serial, "screen_brightness", level);
+    }
+}
+
+fn take_brightness_restore(active: &ActiveSession) -> Option<BrightnessRestoreContext> {
+    let mut guard = active
+        .brightness_restore
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.take()
 }
 
 fn line_indicates_live(line: &str) -> bool {
@@ -824,6 +916,13 @@ fn stop_active_session_blocking(state: &AppState, app: Option<&AppHandle>) -> Se
             clear_session_telemetry(handle);
             emit_snapshot(handle, state, &final_snapshot);
         }
+        if let Some(ctx) = take_brightness_restore(&active) {
+            if app.is_some() {
+                thread::spawn(move || restore_brightness_blocking(ctx));
+            } else {
+                restore_brightness_blocking(ctx);
+            }
+        }
         return final_snapshot;
     }
 
@@ -866,9 +965,31 @@ fn run_session_worker(
         return;
     }
 
+    if !spec.mirror_mode.is_camera() && spec.turn_screen_off {
+        if let Some(serial) = spec.telemetry_target.adb_serial.as_deref() {
+            if let Some(snapshot) = capture_brightness_snapshot(&engine, serial) {
+                let mut guard = active
+                    .brightness_restore
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                *guard = Some(BrightnessRestoreContext {
+                    engine: engine.clone(),
+                    serial: serial.to_string(),
+                    snapshot,
+                });
+            }
+        }
+    }
+
+    if active.stop_requested.load(Ordering::SeqCst) {
+        let _ = take_brightness_restore(&active);
+        return;
+    }
+
     let mut child = match engine.spawn_scrcpy(&spec.args) {
         Ok(child) => child,
         Err(msg) => {
+            let _ = take_brightness_restore(&active);
             fail_session(&state, &app, session_id, msg, None);
             return;
         }
@@ -910,6 +1031,9 @@ fn run_session_worker(
             "Mirror session stopped.".to_string(),
             None,
         );
+        if let Some(ctx) = take_brightness_restore(&active) {
+            restore_brightness_blocking(ctx);
+        }
         return;
     }
 
@@ -988,6 +1112,9 @@ fn run_session_worker(
                     );
                 }
             }
+            if let Some(ctx) = take_brightness_restore(&active) {
+                restore_brightness_blocking(ctx);
+            }
             return;
         }
 
@@ -1057,6 +1184,7 @@ pub fn start_mirror_with_config(
             session_id,
             child: Arc::new(Mutex::new(None)),
             stop_requested: Arc::new(AtomicBool::new(false)),
+            brightness_restore: Mutex::new(None),
         });
 
         let is_recording = spec.recording_path.is_some();
@@ -1143,7 +1271,8 @@ pub async fn stop_mirror(
 mod tests {
     use super::{
         build_scrcpy_args, extract_error_line, extract_fps_line, format_recording_filename,
-        line_indicates_live, CustomQualityConfig, MirrorConfig, MirrorMode, QualityPreset,
+        line_indicates_live, parse_brightness_setting, CustomQualityConfig, MirrorConfig,
+        MirrorMode, QualityPreset,
     };
 
     fn base_config() -> MirrorConfig {
@@ -1157,6 +1286,7 @@ mod tests {
             turn_screen_off: false,
             stay_awake: false,
             audio_enabled: true,
+            camera_audio: false,
             record_enabled: false,
             record_dir: None,
             record_path: None,
@@ -1471,6 +1601,7 @@ mod tests {
                 "--max-size=1600",
                 "--video-bit-rate=6M",
                 "--max-fps=60",
+                "--no-audio",
                 "--record=recordings/camera-test.mkv",
                 "--print-fps",
                 "--pause-on-exit=false",
@@ -1479,5 +1610,50 @@ mod tests {
         );
         assert!(!back_args.iter().any(|a| a == "--turn-screen-off"));
         assert!(!back_args.iter().any(|a| a == "--stay-awake"));
+
+        let back_mic_enabled = MirrorConfig {
+            camera_audio: true,
+            ..back_config
+        };
+        let back_mic_args =
+            build_scrcpy_args(&back_mic_enabled).expect("valid back camera config with mic");
+        assert!(!back_mic_args.iter().any(|a| a == "--no-audio"));
+        assert!(!back_mic_args.iter().any(|a| a == "--turn-screen-off"));
+        assert!(!back_mic_args.iter().any(|a| a == "--stay-awake"));
+    }
+
+    #[test]
+    fn defaults_camera_audio_to_false_when_omitted_in_json() {
+        let json = r#"{
+            "serial": "DEV00123456",
+            "wifi_host": null,
+            "wifi_port": null,
+            "quality": "balanced",
+            "mirror_mode": "camera_front",
+            "turn_screen_off": false,
+            "stay_awake": true,
+            "audio_enabled": true
+        }"#;
+        let parsed: MirrorConfig = serde_json::from_str(json).expect("deserializes MirrorConfig");
+        assert!(!parsed.camera_audio);
+        let args = build_scrcpy_args(&parsed).expect("builds camera args");
+        assert!(args.iter().any(|a| a == "--no-audio"));
+    }
+
+    #[test]
+    fn parses_brightness_settings_across_8bit_and_high_bit_rom_scales() {
+        assert_eq!(parse_brightness_setting("0"), Some(0));
+        assert_eq!(parse_brightness_setting("120\n"), Some(120));
+        assert_eq!(parse_brightness_setting("  2048\r\n"), Some(2048));
+        assert_eq!(parse_brightness_setting("4095"), Some(4095));
+
+        assert_eq!(parse_brightness_setting("null"), None);
+        assert_eq!(parse_brightness_setting("null\n"), None);
+        assert_eq!(parse_brightness_setting(""), None);
+        assert_eq!(parse_brightness_setting("   \r\n"), None);
+        assert_eq!(parse_brightness_setting("-1"), None);
+        assert_eq!(parse_brightness_setting("120.5"), None);
+        assert_eq!(parse_brightness_setting("+120"), None);
+        assert_eq!(parse_brightness_setting("Error: Setting not found"), None);
     }
 }

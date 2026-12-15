@@ -2,7 +2,7 @@ use crate::engine::EngineState;
 use crate::process::CommandOutput;
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,6 +12,7 @@ pub const TCP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 const ADB_LIST_TIMEOUT: Duration = Duration::from_secs(6);
 const ADB_TCPIP_TIMEOUT: Duration = Duration::from_secs(10);
 const ADB_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+const ADB_WIFI_DETECT_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -422,6 +423,87 @@ pub fn parse_adb_connect_output(output: &CommandOutput) -> (bool, String) {
     }
 }
 
+fn parse_valid_wifi_ipv4(raw: &str) -> Option<String> {
+    let candidate = raw.trim().split('/').next()?.trim();
+    let ip: Ipv4Addr = candidate.parse().ok()?;
+    if ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+    {
+        return None;
+    }
+    Some(ip.to_string())
+}
+
+fn extract_route_token<'a>(tokens: &[&'a str], key: &str) -> Option<&'a str> {
+    tokens
+        .windows(2)
+        .find(|pair| pair[0] == key)
+        .map(|pair| pair[1])
+}
+
+/// Parse a device's active Wi-Fi IPv4 from `adb shell ip route` output, preferring `wlan0`
+/// (then other `wlan*` interfaces, then other non-loopback interfaces) while rejecting
+/// loopback (`127.*`) and link-local (`169.254.*`) addresses.
+pub fn parse_ip_route_wifi_ip(output: &str) -> Option<String> {
+    let mut wlan_other: Option<String> = None;
+    let mut non_loopback_other: Option<String> = None;
+
+    for raw_line in output.lines() {
+        let tokens: Vec<&str> = raw_line.split_whitespace().collect();
+        if tokens.is_empty() {
+            continue;
+        }
+        let dev = extract_route_token(&tokens, "dev");
+        let Some(src_raw) = extract_route_token(&tokens, "src") else {
+            continue;
+        };
+        let Some(ip) = parse_valid_wifi_ipv4(src_raw) else {
+            continue;
+        };
+
+        if matches!(dev, Some("lo")) || dev.is_some_and(|iface| iface.starts_with("lo")) {
+            continue;
+        }
+
+        if dev == Some("wlan0") {
+            return Some(ip);
+        }
+        if dev.is_some_and(|iface| iface.starts_with("wlan")) {
+            if wlan_other.is_none() {
+                wlan_other = Some(ip);
+            }
+        } else if non_loopback_other.is_none() {
+            non_loopback_other = Some(ip);
+        }
+    }
+
+    wlan_other.or(non_loopback_other)
+}
+
+/// Parse `inet <IPv4>/...` from `adb shell ip -f inet addr show wlan0` output,
+/// rejecting loopback (`127.*`) and link-local (`169.254.*`) addresses.
+pub fn parse_ip_addr_wlan0(output: &str) -> Option<String> {
+    for raw_line in output.lines() {
+        let tokens: Vec<&str> = raw_line.split_whitespace().collect();
+        for pair in tokens.windows(2) {
+            if pair[0] == "inet" {
+                if let Some(ip) = parse_valid_wifi_ipv4(pair[1]) {
+                    return Some(ip);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Parse a device's Wi-Fi IPv4 from `adb shell getprop dhcp.wlan0.ipaddress`.
+pub fn parse_getprop_wifi_ip(output: &str) -> Option<String> {
+    parse_valid_wifi_ipv4(output)
+}
+
 #[tauri::command]
 pub async fn list_devices(engine: State<'_, EngineState>) -> Result<Vec<AdbDevice>, String> {
     let engine_state = engine.inner().clone();
@@ -538,11 +620,73 @@ pub async fn connect_wifi(
     .map_err(|err| format!("Wi-Fi connect task failed: {err}"))?
 }
 
+#[tauri::command]
+pub async fn detect_device_wifi_ip(
+    engine: State<'_, EngineState>,
+    serial: String,
+) -> Result<Option<String>, String> {
+    let clean_serial = validate_serial(&serial)?;
+    let engine_state = engine.inner().clone();
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let route_out = engine_state.run_adb(
+            &["-s", clean_serial.as_str(), "shell", "ip", "route"],
+            ADB_WIFI_DETECT_TIMEOUT,
+        )?;
+        if route_out.success {
+            if let Some(ip) = parse_ip_route_wifi_ip(&route_out.stdout) {
+                return Ok(Some(ip));
+            }
+        }
+
+        let addr_out = engine_state.run_adb(
+            &[
+                "-s",
+                clean_serial.as_str(),
+                "shell",
+                "ip",
+                "-f",
+                "inet",
+                "addr",
+                "show",
+                "wlan0",
+            ],
+            ADB_WIFI_DETECT_TIMEOUT,
+        )?;
+        if addr_out.success {
+            if let Some(ip) = parse_ip_addr_wlan0(&addr_out.stdout) {
+                return Ok(Some(ip));
+            }
+        }
+
+        let prop_out = engine_state.run_adb(
+            &[
+                "-s",
+                clean_serial.as_str(),
+                "shell",
+                "getprop",
+                "dhcp.wlan0.ipaddress",
+            ],
+            ADB_WIFI_DETECT_TIMEOUT,
+        )?;
+        if prop_out.success {
+            if let Some(ip) = parse_getprop_wifi_ip(&prop_out.stdout) {
+                return Ok(Some(ip));
+            }
+        }
+
+        Ok(None)
+    })
+    .await
+    .map_err(|err| format!("Wi-Fi IP detection task failed: {err}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         classify_connect_error, format_wifi_target, parse_adb_connect_output, parse_adb_devices,
-        probe_tcp_blocking, split_host_port, AdbDevice, DeviceTransport, TcpProbeStatus,
+        parse_getprop_wifi_ip, parse_ip_addr_wlan0, parse_ip_route_wifi_ip, probe_tcp_blocking,
+        split_host_port, AdbDevice, DeviceTransport, TcpProbeStatus,
     };
     use crate::process::CommandOutput;
     use std::io;
@@ -704,5 +848,60 @@ NOPERM0002             no permissions (missing udev rules?) usb:1-4 transport_id
         let bad_chars = probe_tcp_blocking("198.51.100.10 --flag", 5555, Duration::from_secs(1));
         assert!(!bad_chars.reachable);
         assert_eq!(bad_chars.status, TcpProbeStatus::InvalidTarget);
+    }
+
+    #[test]
+    fn parses_wifi_ip_from_ip_route_preferring_wlan0_and_filtering_invalid_addrs() {
+        let multi_route = "\
+127.0.0.0/8 dev lo proto kernel scope link src 127.0.0.1\r\n\
+169.254.0.0/16 dev wlan0 proto kernel scope link src 169.254.14.9\r\n\
+10.8.0.0/24 dev tun0 proto kernel scope link src 10.8.0.2\r\n\
+10.0.0.0/24 dev wlan0 proto kernel scope link src 10.0.0.25\r\n\
+";
+        assert_eq!(
+            parse_ip_route_wifi_ip(multi_route).as_deref(),
+            Some("10.0.0.25")
+        );
+
+        let non_wlan_only = "\
+127.0.0.0/8 dev lo scope link src 127.0.0.1\n\
+198.51.100.0/24 dev eth0 proto kernel scope link src 198.51.100.24\n\
+";
+        assert_eq!(
+            parse_ip_route_wifi_ip(non_wlan_only).as_deref(),
+            Some("198.51.100.24")
+        );
+
+        let loopback_and_link_local_only = "\
+127.0.0.0/8 dev lo scope link src 127.0.0.1\n\
+169.254.0.0/16 dev wlan0 scope link src 169.254.99.10\n\
+";
+        assert_eq!(parse_ip_route_wifi_ip(loopback_and_link_local_only), None);
+    }
+
+    #[test]
+    fn parses_wifi_ip_from_ip_addr_show_wlan0_and_getprop_fallbacks() {
+        let addr_output = "\
+32: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc mq state UP group default qlen 3000\r\n\
+    inet 169.254.1.5/16 scope link wlan0\r\n\
+    inet 198.51.100.24/24 brd 198.51.100.255 scope global dynamic noprefixroute wlan0\r\n\
+       valid_lft 86390sec preferred_lft 86390sec\r\n\
+";
+        assert_eq!(
+            parse_ip_addr_wlan0(addr_output).as_deref(),
+            Some("198.51.100.24")
+        );
+        assert_eq!(
+            parse_ip_addr_wlan0("    inet 127.0.0.1/8 scope host lo\n"),
+            None
+        );
+
+        assert_eq!(
+            parse_getprop_wifi_ip("10.0.0.25\r\n").as_deref(),
+            Some("10.0.0.25")
+        );
+        assert_eq!(parse_getprop_wifi_ip("169.254.22.3\n"), None);
+        assert_eq!(parse_getprop_wifi_ip("127.0.0.1\n"), None);
+        assert_eq!(parse_getprop_wifi_ip("\n"), None);
     }
 }

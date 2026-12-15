@@ -30,6 +30,28 @@
 
   const SESSION_EVENT = 'mirandro://session-state';
   const TELEMETRY_EVENT = 'mirandro://telemetry';
+  const LAST_WIFI_HOST_KEY = 'mirandro:last-wifi-host';
+
+  function loadLastWifiHost(): string {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        return localStorage.getItem(LAST_WIFI_HOST_KEY)?.trim() ?? '';
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+    return '';
+  }
+
+  function saveLastWifiHost(host: string) {
+    try {
+      if (typeof localStorage !== 'undefined' && host.trim()) {
+        localStorage.setItem(LAST_WIFI_HOST_KEY, host.trim());
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }
 
   // Navigation
   let activeTab = $state<TabId>('control');
@@ -50,10 +72,11 @@
   let lastRefreshedAt = $state<string | null>(null);
 
   // Wi-Fi setup
-  let wifiHost = $state('');
+  let wifiHost = $state(loadLastWifiHost());
   let wifiPort = $state('5555');
-  let wifiBusy = $state<'probe' | 'connect' | 'tcpip' | null>(null);
+  let wifiBusy = $state<'probe' | 'connect' | 'tcpip' | 'detect' | null>(null);
   let wifiNotice = $state<WifiNotice | null>(null);
+  let lastAutoDetectedUsbSerial: string | null = null;
 
   // Mirror & Recording options
   let quality = $state<QualityPreset>('balanced');
@@ -64,6 +87,7 @@
   let turnScreenOff = $state(false);
   let stayAwake = $state(true);
   let audioEnabled = $state(true);
+  let cameraAudio = $state(false);
   let recordEnabled = $state(false);
   let defaultRecordDir = $state<string | null>(null);
   let customRecordDir = $state('');
@@ -306,6 +330,34 @@
       });
   });
 
+  // Silently auto-detect Wi-Fi IP in the background when a USB device is active and IP is empty.
+  $effect(() => {
+    const usb = readyUsbDevice;
+    const adbReady = adbAvailable;
+    const currentHost = wifiHost.trim();
+
+    if (!adbReady || !usb) {
+      lastAutoDetectedUsbSerial = null;
+      return;
+    }
+    if (currentHost.length > 0 || lastAutoDetectedUsbSerial === usb.serial) {
+      return;
+    }
+
+    const targetSerial = usb.serial;
+    lastAutoDetectedUsbSerial = targetSerial;
+
+    void invoke<string | null>('detect_device_wifi_ip', { serial: targetSerial })
+      .then((detectedIp) => {
+        if (detectedIp && wifiHost.trim() === '' && readyUsbDevice?.serial === targetSerial) {
+          wifiHost = detectedIp;
+        }
+      })
+      .catch(() => {
+        // Silent background detection; ignore errors.
+      });
+  });
+
   function syncDepsFromEngineStatus(status: EngineStatus) {
     deps = {
       scrcpy_found: status.scrcpyAvailable,
@@ -484,6 +536,7 @@
       };
 
       if (result.success) {
+        saveLastWifiHost(host);
         await refreshDevices(result.target);
       }
     } catch (err) {
@@ -514,13 +567,73 @@
         serial: usb.serial,
         port: parsedWifiPort,
       });
-      wifiNotice = {
-        tone: result.success ? 'success' : 'error',
-        text: result.message,
-        meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
-      };
       if (result.success) {
+        let detectedIp: string | null = null;
+        try {
+          detectedIp = await invoke<string | null>('detect_device_wifi_ip', {
+            serial: usb.serial,
+          });
+        } catch {
+          detectedIp = null;
+        }
+
+        if (detectedIp) {
+          wifiHost = detectedIp;
+          wifiNotice = {
+            tone: 'success',
+            text: `TCP/IP enabled on ${detectedIp}:${parsedWifiPort} — unplug USB and click Connect Wi-Fi`,
+            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+          };
+        } else {
+          wifiNotice = {
+            tone: 'success',
+            text: `${result.message} Connect phone to Wi-Fi, enter its IP, and click Connect Wi-Fi.`,
+            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+          };
+        }
         await refreshDevices();
+      } else {
+        wifiNotice = {
+          tone: 'error',
+          text: result.message,
+          meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+        };
+      }
+    } catch (err) {
+      wifiNotice = { tone: 'error', text: formatError(err) };
+    } finally {
+      wifiBusy = null;
+    }
+  }
+
+  async function handleDetectWifiIp() {
+    const usb = readyUsbDevice;
+    if (!usb) {
+      wifiNotice = {
+        tone: 'warning',
+        text: 'Connect an authorized USB device first to detect its Wi-Fi IP.',
+      };
+      return;
+    }
+
+    wifiBusy = 'detect';
+    wifiNotice = null;
+    try {
+      const detectedIp = await invoke<string | null>('detect_device_wifi_ip', {
+        serial: usb.serial,
+      });
+      if (detectedIp) {
+        wifiHost = detectedIp;
+        wifiNotice = {
+          tone: 'success',
+          text: `Detected Wi-Fi IP ${detectedIp}`,
+          meta: usb.model ?? usb.serial,
+        };
+      } else {
+        wifiNotice = {
+          tone: 'warning',
+          text: 'Could not detect a Wi-Fi IP on the USB device. Ensure Wi-Fi is connected on the phone.',
+        };
       }
     } catch (err) {
       wifiNotice = { tone: 'error', text: formatError(err) };
@@ -541,6 +654,7 @@
       turn_screen_off: turnScreenOff,
       stay_awake: stayAwake,
       audio_enabled: audioEnabled,
+      camera_audio: cameraAudio,
       record_enabled: recordEnabled,
       record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
@@ -797,6 +911,7 @@
         {turnScreenOff}
         {stayAwake}
         {audioEnabled}
+        {cameraAudio}
         {recordEnabled}
         {effectiveRecordDir}
         {session}
@@ -837,6 +952,9 @@
         }}
         onToggleAudio={() => {
           audioEnabled = !audioEnabled;
+        }}
+        onToggleCameraAudio={() => {
+          cameraAudio = !cameraAudio;
         }}
         onToggleRecord={() => {
           recordEnabled = !recordEnabled;
@@ -900,6 +1018,7 @@
         onProbeTcp={handleProbeTcp}
         onConnectWifi={handleConnectWifi}
         onEnableTcpip={handleEnableTcpip}
+        onDetectWifiIp={handleDetectWifiIp}
         onChangeCustomRecordDir={(val) => {
           customRecordDir = val;
           recordOpenError = null;

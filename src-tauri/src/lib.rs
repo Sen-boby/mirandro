@@ -41,6 +41,7 @@ pub fn run() {
             adb::probe_tcp,
             adb::enable_tcpip,
             adb::connect_wifi,
+            adb::detect_device_wifi_ip,
             session::get_default_recordings_dir,
             session::get_session_status,
             session::start_mirror,

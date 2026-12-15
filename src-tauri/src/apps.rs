@@ -341,6 +341,7 @@ mod tests {
             turn_screen_off: true,
             stay_awake: true,
             audio_enabled: true,
+            camera_audio: false,
             record_enabled: false,
             record_dir: None,
             record_path: None,

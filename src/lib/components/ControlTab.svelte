@@ -22,6 +22,7 @@
     turnScreenOff: boolean;
     stayAwake: boolean;
     audioEnabled: boolean;
+    cameraAudio: boolean;
     recordEnabled: boolean;
     effectiveRecordDir: string | null;
     session: SessionSnapshot;
@@ -45,6 +46,7 @@
     onToggleTurnScreenOff: () => void;
     onToggleStayAwake: () => void;
     onToggleAudio: () => void;
+    onToggleCameraAudio: () => void;
     onToggleRecord: () => void;
     onStartMirror: () => void;
     onStopMirror: () => void;
@@ -68,6 +70,7 @@
     turnScreenOff,
     stayAwake,
     audioEnabled,
+    cameraAudio,
     recordEnabled,
     effectiveRecordDir,
     session,
@@ -91,6 +94,7 @@
     onToggleTurnScreenOff,
     onToggleStayAwake,
     onToggleAudio,
+    onToggleCameraAudio,
     onToggleRecord,
     onStartMirror,
     onStopMirror,
@@ -557,29 +561,63 @@
         <button
           type="button"
           role="switch"
-          aria-checked={audioEnabled}
-          disabled={isSessionActive}
+          aria-checked={!isCameraMode && audioEnabled}
+          disabled={isSessionActive || isCameraMode}
           onclick={onToggleAudio}
-          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
+          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <div>
             <span class="block text-xs font-medium text-zinc-100">Audio</span>
-            <span class="block text-[11px] text-zinc-500">Forward phone audio</span>
+            <span class="block text-[11px] text-zinc-500">
+              {isCameraMode ? 'Display mode only' : 'Forward phone audio'}
+            </span>
           </div>
           <span
-            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {audioEnabled
+            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {!isCameraMode &&
+            audioEnabled
               ? 'border-emerald-400/50 bg-emerald-500/30'
               : 'border-white/[0.12] bg-surface-base'}"
             aria-hidden="true"
           >
             <span
-              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {audioEnabled
+              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {!isCameraMode &&
+              audioEnabled
                 ? 'translate-x-4 bg-emerald-300'
                 : 'translate-x-0.5 bg-zinc-400'}"
             ></span>
           </span>
         </button>
       </div>
+
+      {#if isCameraMode}
+        <button
+          type="button"
+          role="switch"
+          aria-checked={cameraAudio}
+          disabled={isSessionActive}
+          onclick={onToggleCameraAudio}
+          class="flex items-center justify-between gap-3 rounded-md border border-white/[0.08] bg-surface-card px-3 py-2.5 text-left transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          <div>
+            <span class="block text-xs font-medium text-zinc-100">Camera Mic Audio</span>
+            <span class="block text-[11px] text-zinc-500">
+              Muted by default to prevent speaker feedback. Use headphones if enabled.
+            </span>
+          </div>
+          <span
+            class="relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none {cameraAudio
+              ? 'border-emerald-400/50 bg-emerald-500/30'
+              : 'border-white/[0.12] bg-surface-base'}"
+            aria-hidden="true"
+          >
+            <span
+              class="inline-block h-3.5 w-3.5 transform rounded-full transition-transform motion-reduce:transition-none {cameraAudio
+                ? 'translate-x-4 bg-emerald-300'
+                : 'translate-x-0.5 bg-zinc-400'}"
+            ></span>
+          </span>
+        </button>
+      {/if}
 
       <!-- Recording Status Line -->
       {#if session.is_recording && session.recording_path}

@@ -20,7 +20,7 @@
     wifiHost: string;
     wifiPort: string;
     parsedWifiPort: number | null;
-    wifiBusy: 'probe' | 'connect' | 'tcpip' | null;
+    wifiBusy: 'probe' | 'connect' | 'tcpip' | 'detect' | null;
     wifiNotice: WifiNotice | null;
     readyUsbDevice: AdbDevice | null;
     defaultRecordDir: string | null;
@@ -33,6 +33,7 @@
     onProbeTcp: () => void;
     onConnectWifi: () => void;
     onEnableTcpip: () => void;
+    onDetectWifiIp: () => void;
     onChangeCustomRecordDir: (value: string) => void;
     onResetRecordDir: () => void;
     onOpenRecordFolder: (path: string) => void;
@@ -66,6 +67,7 @@
     onProbeTcp,
     onConnectWifi,
     onEnableTcpip,
+    onDetectWifiIp,
     onChangeCustomRecordDir,
     onResetRecordDir,
     onOpenRecordFolder,
@@ -154,12 +156,24 @@
           type="text"
           value={wifiHost}
           oninput={(e) => onChangeWifiHost((e.currentTarget as HTMLInputElement).value)}
-          placeholder="Device IP or hostname"
+          placeholder="Auto-filled via USB (e.g. 10.0.0.25)"
           autocomplete="off"
           spellcheck="false"
           aria-label="Wi-Fi host"
           class="min-w-[180px] flex-1 rounded-md border border-white/[0.1] bg-surface-base px-3 py-1.5 font-mono text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-emerald-400/60 focus:outline-none focus:ring-1 focus:ring-emerald-400/40"
         />
+
+        {#if readyUsbDevice}
+          <button
+            type="button"
+            onclick={onDetectWifiIp}
+            disabled={wifiBusy !== null || !adbAvailable}
+            title={`Detect Wi-Fi IP from ${readyUsbDevice.model ?? readyUsbDevice.serial}`}
+            class="rounded-md border border-white/[0.1] bg-surface-card px-2.5 py-1.5 text-xs font-medium text-zinc-200 transition-colors hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400/60 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {wifiBusy === 'detect' ? 'Detecting...' : 'Detect IP'}
+          </button>
+        {/if}
 
         <input
           type="text"
@@ -208,6 +222,11 @@
           {wifiBusy === 'tcpip' ? 'Enabling...' : 'Enable TCP/IP'}
         </button>
       </div>
+
+      <p class="mt-2 text-[11px] text-zinc-500">
+        Connect via USB and click <span class="text-zinc-300">Enable TCP/IP</span> to fill this
+        IP automatically, then unplug USB and click <span class="text-zinc-300">Connect Wi-Fi</span>.
+      </p>
 
       {#if wifiNotice}
         <div

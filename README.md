@@ -6,20 +6,30 @@
 
 Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy) and `adb`, built with **Tauri v2 (Rust)** and **Svelte 5 + TypeScript + Tailwind CSS**. From a single unified codebase for **Windows, Linux, and macOS**, it provides a calm desktop interface for mirroring, controlling, recording, and managing Android devices over USB or Wi-Fi.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/mirandro-v2-daylight.png" />
+    <img src="./assets/mirandro-v2-daylight.png" alt="Mirandro v2.0 desktop interface showing device controls, quality presets, and live telemetry" width="760" />
+  </picture>
+</p>
+
 > **Looking for v1.0?** The original macOS-only SwiftUI v1.0 codebase is archived on the [`v1-macos-swift`](../../tree/v1-macos-swift) branch.
 
 ## Key Features
 
 - **Zero-CLI Bundled Engine:** Prebuilt installers include unmodified `scrcpy` v5.1 and `adb` binaries out of the box — no CMD, PowerShell, or Terminal setup required.
+- **Daylight & Night Dual Theme:** Switch effortlessly between **System**, **Daylight**, and **Night** appearances from the header switcher or **Advanced -> Appearance**.
 - **USB & Wi-Fi ADB Discovery with Pre-Flight TCP Probe:** Automatically discovers USB and wireless ADB targets, auto-detects your phone's Wi-Fi IP, and runs a fast TCP reachability check before starting a session.
 - **Quality Presets:** Switch cleanly between **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), and **Custom** limits (max size, video bitrate, and max FPS).
+- **Device Brightness Control:** Adjust your phone's screen brightness directly from the **Control** tab with a `0%–100%` slider, numeric input, and **Auto** toggle (available when **Turn screen off** is off).
 - **Live Telemetry:** Real-time readouts for FPS, network ping, battery level, charging state, and device temperature.
 - **System Tray:** Native tray menu showing live session status with quick window toggle and Start/Stop Mirror actions.
 - **Graceful Screen Recording (`.mkv`):** Record mirroring sessions to `.mkv` files with graceful process termination so video containers finalize cleanly without corruption.
 - **Virtual Display App Launcher:** Launch individual Android apps into dedicated virtual display windows without waking or interrupting the main device screen.
 - **Drag-and-Drop APK & File Push:** Drop `.apk` files onto the app to install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
 - **One-Click Screenshots with Open Folder Reveal:** Capture full-resolution PNG screenshots directly to your computer and jump straight to the saved file in Finder, File Explorer, or your Linux file manager.
-- **Camera Mirroring:** Stream your Android device's front or rear camera directly to your desktop via `scrcpy`, with microphone audio muted by default to prevent speaker feedback.
+- **Camera Mirroring with Orientation & Flip:** Stream your Android device's front or rear camera directly to your desktop via `scrcpy`, adjust orientation (`0°`, `90°`, `180°`, `270°`) and **Flip** with live apply in **Control**, with microphone audio muted by default to prevent speaker feedback.
 
 ## Installation (Zero-CLI Setup)
 
@@ -56,10 +66,12 @@ Just install, open Mirandro, plug in your Android phone, and start mirroring.
 ### Step 4 — Recording & Camera Mirroring
 
 - **Screen Recording (`.mkv`):** Toggle **Record (`.mkv`)** on before starting a session. When you are done, click **Stop** so Mirandro signals `scrcpy` gracefully and finalizes the `.mkv` file without corruption.
-- **Camera Mirroring (Android 12+):** Switch **Video Source** to **Front Camera** or **Back Camera** before clicking **Start Mirror** to stream your phone's camera feed to your desktop. Phone microphone audio is muted by default to prevent speaker feedback; if you are wearing headphones, enable the opt-in **Camera Mic Audio** toggle.
+- **Camera Mirroring, Orientation & Flip (Android 12+):** Switch **Video Source** to **Front Camera** or **Back Camera** before clicking **Start Mirror** to stream your phone's camera feed to your desktop. Use the **Orientation** buttons (`0°`, `90°`, `180°`, `270°`) and **Flip** toggle in **Control** — changes apply live during an active camera session. Phone microphone audio is muted by default to prevent speaker feedback; if you are wearing headphones, enable the opt-in **Camera Mic Audio** toggle.
 
 ### Step 5 — Daily Utilities
 
+- **Device Brightness:** In the **Control** tab, adjust your phone's screen brightness using the `0%–100%` slider, enter an exact value in the numeric input, or toggle **Auto** brightness whenever **Turn screen off** is off.
+- **Daylight & Night Theme:** Switch between **System**, **Daylight**, and **Night** themes anytime from the header theme switcher or **Advanced -> Appearance**.
 - **Apps tab:** Click **Refresh**, search for an installed app, and click it to launch it in its own **Virtual Display** without waking or disturbing the main phone screen. *(Safety note: do not launch or manipulate VPN apps such as `com.tailscale.ipn` over an active remote session, as disrupting the VPN can drop your connection.)*
 - **Files tab:** Drag and drop `.apk` files onto the drop zone to auto-install them via `adb`, or drop any other file to push it straight to `/sdcard/Download/`.
 - **Screenshots & Open Folder:** Click **Screenshot** in the **Top Bar**, **Control** tab, or **Files** tab to capture a full-resolution `.png`, then click **Open Folder** to reveal the saved file in Finder, File Explorer, or your Linux file manager.
@@ -90,7 +102,7 @@ Prebuilt macOS beta releases are currently unsigned and not notarized with an Ap
    ```
 2. Or open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to the Mirandro notice.
 
-On macOS 15 (Sequoia) and later, Wi-Fi ADB also requires Local Network permission (**System Settings > Privacy & Security > Local Network**).
+On macOS 15 (Sequoia) and later, Wi-Fi mirroring and Wi-Fi ADB also require **Local Network** permission (**System Settings -> Privacy & Security -> Local Network**).
 
 ### Windows SmartScreen
 

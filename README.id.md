@@ -6,20 +6,30 @@
 
 Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcpy`](https://github.com/Genymobile/scrcpy) dan `adb`, dibangun dengan **Tauri v2 (Rust)** serta **Svelte 5 + TypeScript + Tailwind CSS**. Dari satu basis kode terpadu untuk **Windows, Linux, dan macOS**, Mirandro menghadirkan tampilan desktop yang tenang dan rapi untuk mencerminkan layar (*mirroring*), mengontrol, merekam, serta mengelola perangkat Android melalui USB atau Wi-Fi.
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />
+    <source media="(prefers-color-scheme: light)" srcset="./assets/mirandro-v2-daylight.png" />
+    <img src="./assets/mirandro-v2-daylight.png" alt="Antarmuka desktop Mirandro v2.0 menampilkan kontrol perangkat, preset kualitas, dan telemetri langsung" width="760" />
+  </picture>
+</p>
+
 > **Mencari v1.0?** Kode sumber asli SwiftUI v1.0 khusus macOS diarsipkan di branch [`v1-macos-swift`](../../tree/v1-macos-swift).
 
 ## Fitur Utama
 
 - **Mesin Bawaan Tanpa CLI (*Zero-CLI Bundled Engine*):** Paket rilis resmi sudah menyertakan biner `scrcpy` v5.1 dan `adb` yang tidak dimodifikasi — tidak perlu instalasi lewat CMD, PowerShell, atau Terminal.
+- **Tema Ganda Daylight & Night:** Beralih dengan mudah antara tampilan **System**, **Daylight**, dan **Night** lewat pengalih tema di header atau melalui **Advanced -> Appearance**.
 - **Penemuan ADB USB & Wi-Fi dengan Pra-Cek TCP (*Pre-Flight TCP Probe*):** Mendeteksi perangkat ADB USB dan nirkabel secara otomatis, mengisi alamat IP Wi-Fi ponsel secara otomatis, serta menjalankan pemeriksaan keterjangkauan TCP sebelum memulai sesi.
 - **Preset Kualitas:** Beralih dengan mudah antara **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), dan batas **Custom** (ukuran maksimum, bitrate video, serta FPS maksimum).
+- **Kontrol Kecerahan Perangkat (*Device Brightness*):** Atur kecerahan layar ponsel langsung dari tab **Control** menggunakan penggeser `0%–100%`, input angka, dan tombol **Auto** (tersedia saat **Turn screen off** tidak aktif).
 - **Telemetri Langsung:** Pemantauan waktu nyata untuk FPS, ping jaringan, tingkat baterai, status pengisian daya, dan suhu perangkat.
 - **System Tray:** Menu baki sistem bawaan yang menampilkan status sesi secara langsung, dilengkapi pintasan tampilkan/sembunyikan jendela serta aksi Mulai/Hentikan Mirror.
 - **Perekaman Layar yang Aman (`.mkv`):** Merekam sesi mirroring ke file `.mkv` dengan penghentian proses yang halus agar wadah video tersimpan sempurna tanpa rusak.
 - **Peluncur Aplikasi *Virtual Display*:** Menjalankan aplikasi Android tertentu di jendela layar virtual tersendiri tanpa membangunkan atau mengganggu layar utama ponsel.
 - **Seret & Lepas (*Drag-and-Drop*) APK dan Kirim File:** Seret file `.apk` ke aplikasi untuk menginstalnya otomatis via `adb`, atau seret file apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
 - **Tangkapan Layar Sekali Klik dengan Buka Folder:** Ambil tangkapan layar PNG resolusi penuh langsung ke komputer Anda dan buka lokasinya seketika di Finder, File Explorer, atau pengelola file Linux.
-- **Mirroring Kamera:** Alirkan kamera depan atau belakang perangkat Android langsung ke desktop Anda melalui `scrcpy`, dengan mikrofon ponsel dibisukan secara bawaan untuk mencegah umpan balik suara (*feedback*) speaker.
+- **Mirroring Kamera dengan Orientasi & Flip:** Alirkan kamera depan atau belakang perangkat Android langsung ke desktop Anda melalui `scrcpy`, atur orientasi (`0°`, `90°`, `180°`, `270°`) serta **Flip** yang diterapkan secara langsung (*live apply*) di **Control**, dengan mikrofon ponsel dibisukan secara bawaan untuk mencegah umpan balik suara (*feedback*) speaker.
 
 ## Instalasi (Tanpa CLI)
 
@@ -56,10 +66,12 @@ Cukup instal, buka Mirandro, colokkan ponsel Android Anda, dan mulai mirroring.
 ### Langkah 4 — Perekaman & Mirroring Kamera
 
 - **Rekam Layar (`.mkv`):** Aktifkan tombol **Record (`.mkv`)** sebelum memulai sesi. Setelah selesai, klik **Stop** agar Mirandro menghentikan `scrcpy` secara halus sehingga file `.mkv` tersimpan rapi tanpa korup.
-- **Mirroring Kamera (Android 12+):** Ubah **Video Source** ke **Front Camera** atau **Back Camera** sebelum mengklik **Start Mirror** untuk menampilkan umpan kamera ponsel langsung di desktop Anda. Audio mikrofon ponsel dibisukan secara bawaan untuk mencegah *feedback* speaker; jika Anda menggunakan headphone, aktifkan opsi **Camera Mic Audio**.
+- **Mirroring Kamera, Orientasi & Flip (Android 12+):** Ubah **Video Source** ke **Front Camera** atau **Back Camera** sebelum mengklik **Start Mirror** untuk menampilkan umpan kamera ponsel langsung di desktop Anda. Gunakan pilihan orientasi (`0°`, `90°`, `180°`, `270°`) dan tombol **Flip** di tab **Control** — perubahan diterapkan secara langsung (*live apply*) saat sesi kamera berjalan. Audio mikrofon ponsel dibisukan secara bawaan untuk mencegah *feedback* speaker; jika Anda menggunakan headphone, aktifkan opsi **Camera Mic Audio**.
 
 ### Langkah 5 — Utilitas Harian
 
+- **Kecerahan Perangkat (*Device Brightness*):** Pada tab **Control**, sesuaikan kecerahan layar ponsel menggunakan penggeser `0%–100%`, masukkan angka persentase secara langsung, atau aktifkan tombol **Auto** saat opsi **Turn screen off** dalam keadaan mati.
+- **Tema Daylight & Night:** Ganti tema antara **System**, **Daylight**, dan **Night** kapan saja melalui pengalih tema di header atau di **Advanced -> Appearance**.
 - **Tab Apps:** Klik **Refresh**, cari aplikasi yang terpasang, lalu klik aplikasi tersebut untuk menjalankannya di **Virtual Display** tersendiri tanpa mengganggu layar utama ponsel. *(Catatan keamanan: hindari meluncurkan atau mengutak-atik aplikasi VPN seperti `com.tailscale.ipn` saat berada dalam sesi jarak jauh yang aktif, karena gangguan pada VPN dapat memutus koneksi Anda.)*
 - **Tab Files:** Seret dan lepas file `.apk` ke area drop untuk menginstalnya secara otomatis melalui `adb`, atau seret file lain apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
 - **Screenshot & Open Folder:** Klik **Screenshot** di **Top Bar**, tab **Control**, atau tab **Files** untuk menyimpan tangkapan layar `.png` beresolusi penuh, lalu klik **Open Folder** untuk langsung membuka lokasi file di Finder, File Explorer, atau pengelola file Linux.
@@ -90,7 +102,7 @@ Rilis beta macOS prabangun saat ini belum ditandatangani (*unsigned*) dan belum 
    ```
 2. Atau buka **System Settings > Privacy & Security**, gulir ke bawah, lalu klik **Open Anyway** di samping pemberitahuan Mirandro.
 
-Pada macOS 15 (Sequoia) dan yang lebih baru, Wi-Fi ADB juga memerlukan izin Jaringan Lokal (**System Settings > Privacy & Security > Local Network**).
+Pada macOS 15 (Sequoia) dan yang lebih baru, mirroring Wi-Fi dan Wi-Fi ADB juga memerlukan izin **Local Network** (**System Settings -> Privacy & Security -> Local Network**).
 
 ### Windows SmartScreen
 

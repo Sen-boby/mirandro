@@ -1646,6 +1646,7 @@ dependencies = [
 name = "mirandro"
 version = "2.0.0-alpha.0"
 dependencies = [
+ "libc",
  "serde",
  "serde_json",
  "tauri",

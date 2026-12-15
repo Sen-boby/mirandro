@@ -1,0 +1,706 @@
+use crate::process::{resolve_binary, run_command_with_timeout, CommandOutput};
+use serde::{Deserialize, Serialize};
+use std::io;
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+pub const TCP_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
+const ADB_LIST_TIMEOUT: Duration = Duration::from_secs(6);
+const ADB_TCPIP_TIMEOUT: Duration = Duration::from_secs(10);
+const ADB_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceTransport {
+    Usb,
+    Wifi,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdbDevice {
+    pub serial: String,
+    pub state: String,
+    pub model: Option<String>,
+    pub transport: DeviceTransport,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TcpProbeStatus {
+    Reachable,
+    Refused,
+    Unreachable,
+    Timeout,
+    InvalidTarget,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TcpProbeResult {
+    pub host: String,
+    pub port: u16,
+    pub reachable: bool,
+    pub status: TcpProbeStatus,
+    pub latency_ms: Option<u64>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AdbActionResult {
+    pub success: bool,
+    pub message: String,
+    pub target: Option<String>,
+    pub probe: Option<TcpProbeResult>,
+}
+
+pub fn validate_serial(serial: &str) -> Result<String, String> {
+    let trimmed = serial.trim();
+    if trimmed.is_empty() {
+        return Err("Device serial cannot be empty.".to_string());
+    }
+    if trimmed.starts_with('-') {
+        return Err("Device serial cannot start with '-'.".to_string());
+    }
+    if trimmed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err("Device serial contains invalid characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+pub fn validate_host_port(host: &str, port: u16) -> Result<(String, u16), String> {
+    let trimmed = host.trim();
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+
+    if unbracketed.is_empty() {
+        return Err("Host cannot be empty.".to_string());
+    }
+    if unbracketed.starts_with('-') {
+        return Err("Host cannot start with '-'.".to_string());
+    }
+    if unbracketed
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace() || c == '/' || c == '\\')
+    {
+        return Err("Host contains invalid characters.".to_string());
+    }
+    if port == 0 {
+        return Err("Port must be between 1 and 65535.".to_string());
+    }
+    Ok((unbracketed.to_string(), port))
+}
+
+pub fn format_wifi_target(host: &str, port: u16) -> String {
+    let clean = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim());
+    if clean.contains(':') {
+        format!("[{clean}]:{port}")
+    } else {
+        format!("{clean}:{port}")
+    }
+}
+
+pub fn split_host_port(value: &str) -> Option<(String, u16)> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let (host, port_str) = rest.split_once("]:")?;
+        let port = port_str.parse::<u16>().ok()?;
+        if host.is_empty() || port == 0 {
+            return None;
+        }
+        return Some((host.to_string(), port));
+    }
+
+    let (host, port_str) = trimmed.rsplit_once(':')?;
+    // Bare IPv6 addresses without brackets contain multiple colons and no unambiguous port.
+    if host.is_empty() || host.contains(':') {
+        return None;
+    }
+    let port = port_str.parse::<u16>().ok()?;
+    if port == 0 {
+        return None;
+    }
+    Some((host.to_string(), port))
+}
+
+fn looks_like_wifi_serial(serial: &str) -> bool {
+    if serial.contains("._adb-tls-connect._tcp") || serial.contains("._adb._tcp") {
+        return true;
+    }
+    split_host_port(serial).is_some()
+}
+
+pub fn parse_adb_devices(output: &str) -> Vec<AdbDevice> {
+    let mut devices = Vec::new();
+
+    for raw_line in output.lines() {
+        let line = raw_line.trim();
+        if line.is_empty()
+            || line.eq_ignore_ascii_case("List of devices attached")
+            || line.starts_with('*')
+        {
+            continue;
+        }
+
+        let mut parts = line.splitn(2, char::is_whitespace);
+        let Some(serial) = parts.next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let rest = parts.next().map(str::trim_start).unwrap_or("");
+        if rest.is_empty() {
+            continue;
+        }
+
+        let (state, metadata_str) = if let Some(after) = rest.strip_prefix("no permissions") {
+            ("no permissions".to_string(), after.trim_start())
+        } else {
+            let mut state_split = rest.splitn(2, char::is_whitespace);
+            let Some(st) = state_split.next().filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            (
+                st.to_string(),
+                state_split.next().map(str::trim_start).unwrap_or(""),
+            )
+        };
+
+        let mut model: Option<String> = None;
+        let mut has_usb_token = false;
+
+        for token in metadata_str.split_whitespace() {
+            if token.starts_with("usb:") {
+                has_usb_token = true;
+            } else if let Some(raw_model) = token.strip_prefix("model:") {
+                let normalized = raw_model.replace('_', " ").trim().to_string();
+                if !normalized.is_empty() {
+                    model = Some(normalized);
+                }
+            }
+        }
+
+        let transport = if has_usb_token {
+            DeviceTransport::Usb
+        } else if looks_like_wifi_serial(serial) {
+            DeviceTransport::Wifi
+        } else {
+            DeviceTransport::Usb
+        };
+
+        devices.push(AdbDevice {
+            serial: serial.to_string(),
+            state,
+            model,
+            transport,
+        });
+    }
+
+    devices
+}
+
+fn classify_connect_error(err: &io::Error) -> TcpProbeStatus {
+    match err.kind() {
+        io::ErrorKind::ConnectionRefused => return TcpProbeStatus::Refused,
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => return TcpProbeStatus::Timeout,
+        io::ErrorKind::HostUnreachable
+        | io::ErrorKind::NetworkUnreachable
+        | io::ErrorKind::NetworkDown
+        | io::ErrorKind::AddrNotAvailable => return TcpProbeStatus::Unreachable,
+        _ => {}
+    }
+
+    if let Some(code) = err.raw_os_error() {
+        #[cfg(unix)]
+        {
+            if code == libc::ECONNREFUSED {
+                return TcpProbeStatus::Refused;
+            }
+            if code == libc::ETIMEDOUT {
+                return TcpProbeStatus::Timeout;
+            }
+            if code == libc::EHOSTUNREACH
+                || code == libc::ENETUNREACH
+                || code == libc::ENETDOWN
+                || code == libc::EHOSTDOWN
+            {
+                return TcpProbeStatus::Unreachable;
+            }
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            const WSAENETDOWN: i32 = 10050;
+            const WSAENETUNREACH: i32 = 10051;
+            const WSAETIMEDOUT: i32 = 10060;
+            const WSAECONNREFUSED: i32 = 10061;
+            const WSAEHOSTDOWN: i32 = 10064;
+            const WSAEHOSTUNREACH: i32 = 10065;
+
+            match code {
+                WSAECONNREFUSED => return TcpProbeStatus::Refused,
+                WSAETIMEDOUT => return TcpProbeStatus::Timeout,
+                WSAENETDOWN | WSAENETUNREACH | WSAEHOSTDOWN | WSAEHOSTUNREACH => {
+                    return TcpProbeStatus::Unreachable;
+                }
+                _ => {}
+            }
+        }
+    }
+
+    TcpProbeStatus::Unreachable
+}
+
+fn resolve_socket_addrs(
+    host: &str,
+    port: u16,
+    timeout: Duration,
+) -> Result<Vec<SocketAddr>, TcpProbeStatus> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+
+    let target = (host.to_string(), port);
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let resolved = target.to_socket_addrs().map(|iter| iter.collect::<Vec<_>>());
+        let _ = tx.send(resolved);
+    });
+
+    match rx.recv_timeout(timeout) {
+        Ok(Ok(addrs)) if !addrs.is_empty() => Ok(addrs),
+        Ok(Ok(_)) | Ok(Err(_)) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+            Err(TcpProbeStatus::Unreachable)
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(TcpProbeStatus::Timeout),
+    }
+}
+
+fn status_message(status: TcpProbeStatus, timeout: Duration) -> String {
+    match status {
+        TcpProbeStatus::Reachable => "TCP port is reachable.".to_string(),
+        TcpProbeStatus::Refused => {
+            "Connection refused — ADB over TCP/IP is not enabled on this port. Connect via USB and enable TCP/IP first.".to_string()
+        }
+        TcpProbeStatus::Unreachable => {
+            "Host is unreachable — check that the device and computer are on the same network.".to_string()
+        }
+        TcpProbeStatus::Timeout => {
+            format!(
+                "Timed out after {}s — host did not respond (check Wi-Fi, VPN, or firewall).",
+                timeout.as_secs().max(1)
+            )
+        }
+        TcpProbeStatus::InvalidTarget => "Invalid host or port.".to_string(),
+    }
+}
+
+/// Non-blocking (from the Tauri runtime perspective when called via `spawn_blocking`)
+/// bounded TCP connect probe that classifies reachability before running `adb connect`.
+pub fn probe_tcp_blocking(host: &str, port: u16, timeout: Duration) -> TcpProbeResult {
+    let (clean_host, valid_port) = match validate_host_port(host, port) {
+        Ok(pair) => pair,
+        Err(message) => {
+            return TcpProbeResult {
+                host: host.trim().to_string(),
+                port,
+                reachable: false,
+                status: TcpProbeStatus::InvalidTarget,
+                latency_ms: None,
+                message,
+            };
+        }
+    };
+
+    let started = Instant::now();
+    let addrs = match resolve_socket_addrs(&clean_host, valid_port, timeout) {
+        Ok(addrs) => addrs,
+        Err(status) => {
+            let message = if status == TcpProbeStatus::Unreachable {
+                "Host could not be resolved or is unreachable — check the IP address or hostname."
+                    .to_string()
+            } else {
+                status_message(status, timeout)
+            };
+            return TcpProbeResult {
+                host: clean_host,
+                port: valid_port,
+                reachable: false,
+                status,
+                latency_ms: None,
+                message,
+            };
+        }
+    };
+
+    let mut last_status = TcpProbeStatus::Timeout;
+
+    for addr in addrs {
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            last_status = TcpProbeStatus::Timeout;
+            break;
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+
+        match TcpStream::connect_timeout(&addr, remaining) {
+            Ok(stream) => {
+                drop(stream);
+                let latency_ms = started.elapsed().as_millis() as u64;
+                return TcpProbeResult {
+                    host: clean_host,
+                    port: valid_port,
+                    reachable: true,
+                    status: TcpProbeStatus::Reachable,
+                    latency_ms: Some(latency_ms),
+                    message: status_message(TcpProbeStatus::Reachable, timeout),
+                };
+            }
+            Err(err) => {
+                let classified = classify_connect_error(&err);
+                // Prefer reporting ConnectionRefused over a secondary timeout/unreachable error.
+                if classified == TcpProbeStatus::Refused || last_status != TcpProbeStatus::Refused {
+                    last_status = classified;
+                }
+            }
+        }
+    }
+
+    TcpProbeResult {
+        host: clean_host,
+        port: valid_port,
+        reachable: false,
+        status: last_status,
+        latency_ms: None,
+        message: status_message(last_status, timeout),
+    }
+}
+
+fn combined_output(output: &CommandOutput) -> String {
+    let stdout = output.stdout.trim();
+    let stderr = output.stderr.trim();
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (false, true) => stdout.to_string(),
+        (true, false) => stderr.to_string(),
+        (false, false) => format!("{stdout} ({stderr})"),
+        (true, true) => String::new(),
+    }
+}
+
+pub fn parse_adb_connect_output(output: &CommandOutput) -> (bool, String) {
+    let text = combined_output(output);
+    let lower = text.to_ascii_lowercase();
+
+    let explicit_failure = lower.contains("cannot connect")
+        || lower.contains("unable to connect")
+        || lower.contains("failed to connect")
+        || lower.contains("connection refused")
+        || lower.contains("failed to authenticate");
+
+    let explicit_success =
+        lower.contains("already connected to") || lower.contains("connected to");
+
+    if output.success && explicit_success && !explicit_failure {
+        (true, text)
+    } else if !text.is_empty() {
+        (false, text)
+    } else {
+        (false, "ADB failed to connect over Wi-Fi.".to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn list_devices() -> Result<Vec<AdbDevice>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let adb = resolve_binary("adb");
+        let output = run_command_with_timeout(&adb, ["devices", "-l"], ADB_LIST_TIMEOUT)
+            .map_err(|err| err.to_string())?;
+
+        if !output.success {
+            let details = combined_output(&output);
+            return Err(if details.is_empty() {
+                match output.status_code {
+                    Some(code) => format!("adb devices failed (exit code {code})."),
+                    None => "adb devices failed.".to_string(),
+                }
+            } else {
+                format!("adb devices failed: {details}")
+            });
+        }
+
+        Ok(parse_adb_devices(&output.stdout))
+    })
+    .await
+    .map_err(|err| format!("Failed to list ADB devices: {err}"))?
+}
+
+#[tauri::command]
+pub async fn probe_tcp(host: String, port: u16) -> Result<TcpProbeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || probe_tcp_blocking(&host, port, TCP_PROBE_TIMEOUT))
+        .await
+        .map_err(|err| format!("TCP probe task failed: {err}"))
+}
+
+#[tauri::command]
+pub async fn enable_tcpip(serial: String, port: u16) -> Result<AdbActionResult, String> {
+    let clean_serial = validate_serial(&serial)?;
+    if port == 0 {
+        return Err("Port must be between 1 and 65535.".to_string());
+    }
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let adb = resolve_binary("adb");
+        let port_str = port.to_string();
+        let output = run_command_with_timeout(
+            &adb,
+            ["-s", clean_serial.as_str(), "tcpip", port_str.as_str()],
+            ADB_TCPIP_TIMEOUT,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let details = combined_output(&output);
+        if output.success {
+            let message = if details.is_empty() {
+                format!("Enabled ADB over TCP/IP on port {port}.")
+            } else {
+                details
+            };
+            Ok(AdbActionResult {
+                success: true,
+                message,
+                target: Some(clean_serial),
+                probe: None,
+            })
+        } else {
+            let message = if details.is_empty() {
+                format!("Failed to enable TCP/IP mode on port {port}.")
+            } else {
+                details
+            };
+            Ok(AdbActionResult {
+                success: false,
+                message,
+                target: Some(clean_serial),
+                probe: None,
+            })
+        }
+    })
+    .await
+    .map_err(|err| format!("Failed to enable TCP/IP mode: {err}"))?
+}
+
+#[tauri::command]
+pub async fn connect_wifi(host: String, port: u16) -> Result<AdbActionResult, String> {
+    let (clean_host, valid_port) = validate_host_port(&host, port)?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let target = format_wifi_target(&clean_host, valid_port);
+        let probe = probe_tcp_blocking(&clean_host, valid_port, TCP_PROBE_TIMEOUT);
+        if !probe.reachable {
+            return Ok(AdbActionResult {
+                success: false,
+                message: probe.message.clone(),
+                target: Some(target),
+                probe: Some(probe),
+            });
+        }
+
+        let adb = resolve_binary("adb");
+        let output = run_command_with_timeout(
+            &adb,
+            ["connect", target.as_str()],
+            ADB_CONNECT_TIMEOUT,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let (success, message) = parse_adb_connect_output(&output);
+        Ok(AdbActionResult {
+            success,
+            message,
+            target: Some(target),
+            probe: Some(probe),
+        })
+    })
+    .await
+    .map_err(|err| format!("Wi-Fi connect task failed: {err}"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        classify_connect_error, format_wifi_target, parse_adb_connect_output, parse_adb_devices,
+        probe_tcp_blocking, split_host_port, AdbDevice, DeviceTransport, TcpProbeStatus,
+    };
+    use crate::process::CommandOutput;
+    use std::io;
+    use std::time::Duration;
+
+    #[test]
+    fn parses_mixed_usb_and_wifi_adb_devices_output() {
+        let sample = "\
+* daemon not running; starting now at tcp:5037\r\n\
+* daemon started successfully\r\n\
+List of devices attached\r\n\
+DEV00123456            device usb:1-2 product:panther model:Pixel_7 device:panther transport_id:1\r\n\
+WINUSB98765            device product:husky model:Pixel_8_Pro device:husky transport_id:2\r\n\
+198.51.100.42:5555     device product:dm1q model:Galaxy_S24 device:dm1q transport_id:3\r\n\
+[fd00::42]:5555        device model:Tablet_Pro transport_id:4\r\n\
+adb-DEV00123456-abc._adb-tls-connect._tcp  device model:Pixel_7 transport_id:5\r\n\
+203.0.113.19:5555      offline transport_id:6\r\n\
+UNAUTH0001             unauthorized usb:1-3 transport_id:7\r\n\
+NOPERM0002             no permissions (missing udev rules?) usb:1-4 transport_id:8\r\n\
+";
+
+        let devices = parse_adb_devices(sample);
+        assert_eq!(
+            devices,
+            vec![
+                AdbDevice {
+                    serial: "DEV00123456".to_string(),
+                    state: "device".to_string(),
+                    model: Some("Pixel 7".to_string()),
+                    transport: DeviceTransport::Usb,
+                },
+                AdbDevice {
+                    serial: "WINUSB98765".to_string(),
+                    state: "device".to_string(),
+                    model: Some("Pixel 8 Pro".to_string()),
+                    transport: DeviceTransport::Usb,
+                },
+                AdbDevice {
+                    serial: "198.51.100.42:5555".to_string(),
+                    state: "device".to_string(),
+                    model: Some("Galaxy S24".to_string()),
+                    transport: DeviceTransport::Wifi,
+                },
+                AdbDevice {
+                    serial: "[fd00::42]:5555".to_string(),
+                    state: "device".to_string(),
+                    model: Some("Tablet Pro".to_string()),
+                    transport: DeviceTransport::Wifi,
+                },
+                AdbDevice {
+                    serial: "adb-DEV00123456-abc._adb-tls-connect._tcp".to_string(),
+                    state: "device".to_string(),
+                    model: Some("Pixel 7".to_string()),
+                    transport: DeviceTransport::Wifi,
+                },
+                AdbDevice {
+                    serial: "203.0.113.19:5555".to_string(),
+                    state: "offline".to_string(),
+                    model: None,
+                    transport: DeviceTransport::Wifi,
+                },
+                AdbDevice {
+                    serial: "UNAUTH0001".to_string(),
+                    state: "unauthorized".to_string(),
+                    model: None,
+                    transport: DeviceTransport::Usb,
+                },
+                AdbDevice {
+                    serial: "NOPERM0002".to_string(),
+                    state: "no permissions".to_string(),
+                    model: None,
+                    transport: DeviceTransport::Usb,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_empty_adb_devices_output() {
+        let sample = "List of devices attached\n\n";
+        assert!(parse_adb_devices(sample).is_empty());
+    }
+
+    #[test]
+    fn formats_and_splits_wifi_targets() {
+        assert_eq!(format_wifi_target("198.51.100.10", 5555), "198.51.100.10:5555");
+        assert_eq!(format_wifi_target("fd00::10", 5555), "[fd00::10]:5555");
+        assert_eq!(format_wifi_target("[fd00::10]", 5555), "[fd00::10]:5555");
+
+        assert_eq!(
+            split_host_port("198.51.100.10:5555"),
+            Some(("198.51.100.10".to_string(), 5555))
+        );
+        assert_eq!(
+            split_host_port("[fd00::10]:5555"),
+            Some(("fd00::10".to_string(), 5555))
+        );
+        assert_eq!(split_host_port("DEV00123456"), None);
+    }
+
+    #[test]
+    fn classifies_adb_connect_output_even_on_zero_exit_code() {
+        let ok_out = CommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: "connected to 198.51.100.10:5555\n".to_string(),
+            stderr: String::new(),
+        };
+        assert!(parse_adb_connect_output(&ok_out).0);
+
+        let already_out = CommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: "already connected to 198.51.100.10:5555\n".to_string(),
+            stderr: String::new(),
+        };
+        assert!(parse_adb_connect_output(&already_out).0);
+
+        let refused_zero_exit = CommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: "cannot connect to 198.51.100.10:5555: Connection refused\n".to_string(),
+            stderr: String::new(),
+        };
+        assert!(!parse_adb_connect_output(&refused_zero_exit).0);
+    }
+
+    #[test]
+    fn classifies_tcp_probe_errors_and_invalid_targets() {
+        assert_eq!(
+            classify_connect_error(&io::Error::from(io::ErrorKind::ConnectionRefused)),
+            TcpProbeStatus::Refused
+        );
+        assert_eq!(
+            classify_connect_error(&io::Error::from(io::ErrorKind::TimedOut)),
+            TcpProbeStatus::Timeout
+        );
+        assert_eq!(
+            classify_connect_error(&io::Error::from(io::ErrorKind::WouldBlock)),
+            TcpProbeStatus::Timeout
+        );
+        assert_eq!(
+            classify_connect_error(&io::Error::from(io::ErrorKind::HostUnreachable)),
+            TcpProbeStatus::Unreachable
+        );
+        assert_eq!(
+            classify_connect_error(&io::Error::from(io::ErrorKind::NetworkUnreachable)),
+            TcpProbeStatus::Unreachable
+        );
+
+        let empty_host = probe_tcp_blocking("", 5555, Duration::from_secs(1));
+        assert!(!empty_host.reachable);
+        assert_eq!(empty_host.status, TcpProbeStatus::InvalidTarget);
+
+        let zero_port = probe_tcp_blocking("198.51.100.10", 0, Duration::from_secs(1));
+        assert!(!zero_port.reachable);
+        assert_eq!(zero_port.status, TcpProbeStatus::InvalidTarget);
+
+        let bad_chars = probe_tcp_blocking("198.51.100.10 --flag", 5555, Duration::from_secs(1));
+        assert!(!bad_chars.reachable);
+        assert_eq!(bad_chars.status, TcpProbeStatus::InvalidTarget);
+    }
+}

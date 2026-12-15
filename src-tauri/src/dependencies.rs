@@ -1,13 +1,8 @@
+use crate::process::{resolve_binary, run_command_with_timeout};
 use serde::Serialize;
-use std::ffi::OsStr;
-use std::path::PathBuf;
-use std::process::Command;
+use std::time::Duration;
 
-#[cfg(target_os = "windows")]
-use std::os::windows::process::CommandExt;
-
-#[cfg(target_os = "windows")]
-const CREATE_NO_WINDOW: u32 = 0x08000000;
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct DependencyStatus {
@@ -18,57 +13,15 @@ pub struct DependencyStatus {
     pub os: String,
 }
 
-fn new_command<S: AsRef<OsStr>>(program: S) -> Command {
-    #[cfg(target_os = "windows")]
-    {
-        let mut cmd = Command::new(program);
-        cmd.creation_flags(CREATE_NO_WINDOW);
-        cmd
-    }
-    #[cfg(not(target_os = "windows"))]
-    {
-        Command::new(program)
-    }
-}
-
-fn locate_binary(name: &str) -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let locator = "where";
-    #[cfg(not(target_os = "windows"))]
-    let locator = "which";
-
-    if let Ok(output) = new_command(locator).arg(name).output() {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            if let Some(first_line) = stdout.lines().map(str::trim).find(|line| !line.is_empty()) {
-                return Some(PathBuf::from(first_line));
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        for dir in ["/opt/homebrew/bin", "/usr/local/bin"] {
-            let candidate = PathBuf::from(dir).join(name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
-}
-
 fn probe_tool(name: &str, parse_version: fn(&str) -> Option<String>) -> (bool, Option<String>) {
-    let executable = locate_binary(name).unwrap_or_else(|| PathBuf::from(name));
+    let executable = resolve_binary(name);
 
-    match new_command(&executable).arg("--version").output() {
-        Ok(output) if output.status.success() => {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            let raw = if stdout.trim().is_empty() {
-                String::from_utf8_lossy(&output.stderr)
+    match run_command_with_timeout(&executable, ["--version"], VERSION_PROBE_TIMEOUT) {
+        Ok(output) if output.success => {
+            let raw = if output.stdout.trim().is_empty() {
+                output.stderr
             } else {
-                stdout
+                output.stdout
             };
             (true, parse_version(&raw))
         }

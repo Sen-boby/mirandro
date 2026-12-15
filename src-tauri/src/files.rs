@@ -1,6 +1,7 @@
 use crate::adb::validate_serial;
 use crate::process::{
-    resolve_binary, run_command_binary_with_timeout, run_command_with_timeout, CommandOutput,
+    resolve_binary, run_command_binary_with_timeout, run_command_with_timeout, BinaryCommandOutput,
+    CommandOutput, ProcessError,
 };
 use crate::session::{current_unix_secs, format_utc_timestamp};
 use serde::{Deserialize, Serialize};
@@ -12,9 +13,12 @@ pub const DEFAULT_PUSH_DEST_DIR: &str = "/sdcard/Download/";
 
 const ADB_INSTALL_TIMEOUT: Duration = Duration::from_secs(180);
 const ADB_PUSH_TIMEOUT: Duration = Duration::from_secs(180);
-const ADB_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(15);
+const ADB_SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_SCREENSHOT_BYTES: usize = 64 * 1024 * 1024;
+const MIN_PNG_PAYLOAD_BYTES: usize = 16;
+const MAX_WARNING_PREFIX_BYTES: usize = 4096;
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+const PNG_IEND_CHUNK: &[u8; 12] = b"\x00\x00\x00\x00IEND\xae\x42\x60\x82";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -143,11 +147,29 @@ pub fn parse_adb_install_output(output: &CommandOutput, apk_name: &str) -> (bool
     }
 }
 
-fn validate_png_payload(bytes: &[u8]) -> Result<(), String> {
+fn find_png_magic(bytes: &[u8]) -> Option<usize> {
+    if bytes.starts_with(PNG_MAGIC) {
+        return Some(0);
+    }
+
+    let search_limit = bytes.len().min(MAX_WARNING_PREFIX_BYTES + PNG_MAGIC.len());
+    let pos = bytes[..search_limit]
+        .windows(PNG_MAGIC.len())
+        .position(|window| window == PNG_MAGIC)?;
+    let prefix = &bytes[..pos];
+    if prefix.contains(&0) || std::str::from_utf8(prefix).is_err() {
+        return None;
+    }
+
+    Some(pos)
+}
+
+fn extract_png_payload(bytes: &[u8]) -> Result<&[u8], String> {
     if bytes.is_empty() {
         return Err("Device returned empty screenshot data.".to_string());
     }
-    if bytes.len() < PNG_MAGIC.len() || &bytes[..PNG_MAGIC.len()] != PNG_MAGIC {
+
+    let Some(magic_offset) = find_png_magic(bytes) else {
         let preview = String::from_utf8_lossy(&bytes[..bytes.len().min(160)]);
         let clean = preview.trim();
         return Err(if clean.is_empty() {
@@ -155,8 +177,111 @@ fn validate_png_payload(bytes: &[u8]) -> Result<(), String> {
         } else {
             format!("Screenshot failed: {clean}")
         });
+    };
+
+    let png = &bytes[magic_offset..];
+    if png.len() < MIN_PNG_PAYLOAD_BYTES {
+        return Err("Device returned an incomplete PNG screenshot.".to_string());
     }
-    Ok(())
+
+    Ok(png)
+}
+
+#[cfg(test)]
+fn validate_png_payload(bytes: &[u8]) -> Result<(), String> {
+    extract_png_payload(bytes).map(|_| ())
+}
+
+fn format_exit_status(status_code: Option<i32>) -> String {
+    match status_code {
+        Some(code) => format!("exit code {code}"),
+        None => "no exit code".to_string(),
+    }
+}
+
+fn format_screenshot_failure(output: &BinaryCommandOutput, payload_err: Option<&str>) -> String {
+    let status = format_exit_status(output.status_code);
+    let stderr = output.stderr.trim();
+
+    match (payload_err, stderr.is_empty()) {
+        (Some(reason), false) => {
+            let reason = reason.trim_end_matches('.');
+            format!("{reason} ({status}; stderr: {stderr}).")
+        }
+        (Some(reason), true) => {
+            let reason = reason.trim_end_matches('.');
+            format!("{reason} ({status}).")
+        }
+        (None, false) => {
+            format!("Failed to capture screenshot from device ({status}): {stderr}")
+        }
+        (None, true) => {
+            let stdout_preview =
+                String::from_utf8_lossy(&output.stdout[..output.stdout.len().min(160)]);
+            let stdout_clean = stdout_preview.trim();
+            if stdout_clean.is_empty() {
+                format!("Failed to capture screenshot from device ({status}).")
+            } else {
+                format!("Failed to capture screenshot from device ({status}): {stdout_clean}")
+            }
+        }
+    }
+}
+
+fn extract_screenshot_png(output: &BinaryCommandOutput) -> Result<&[u8], String> {
+    if output.stdout_truncated {
+        return Err("Screenshot exceeded maximum capture size limit.".to_string());
+    }
+
+    if output.success {
+        return extract_png_payload(&output.stdout)
+            .map_err(|payload_err| format_screenshot_failure(output, Some(&payload_err)));
+    }
+
+    // Some Android multi-display builds still write a complete PNG payload while
+    // exiting non-zero alongside warnings on stderr.
+    if let Ok(png) = extract_png_payload(&output.stdout) {
+        if png.ends_with(PNG_IEND_CHUNK) {
+            return Ok(png);
+        }
+    }
+
+    Err(format_screenshot_failure(output, None))
+}
+
+fn capture_screenshot_with_fallback<F>(
+    serial: &str,
+    mut run_attempt: F,
+) -> Result<Vec<u8>, String>
+where
+    F: FnMut(&[&str]) -> Result<BinaryCommandOutput, ProcessError>,
+{
+    let default_args = ["-s", serial, "exec-out", "screencap", "-p"];
+    let first_output = run_attempt(&default_args).map_err(|err| err.to_string())?;
+
+    match extract_screenshot_png(&first_output) {
+        Ok(png) => Ok(png.to_vec()),
+        Err(first_err) => {
+            let primary_display_args = ["-s", serial, "exec-out", "screencap", "-d", "0", "-p"];
+            let retry_output = run_attempt(&primary_display_args)
+                .map_err(|err| format!("{first_err} Retry with display 0 failed: {err}"))?;
+
+            extract_screenshot_png(&retry_output)
+                .map(|png| png.to_vec())
+                .map_err(|retry_err| {
+                    if retry_output.stderr.trim().is_empty()
+                        && !first_output.stderr.trim().is_empty()
+                    {
+                        format!(
+                            "{retry_err} Initial attempt stderr: {}",
+                            first_output.stderr.trim()
+                        )
+                    } else {
+                        retry_err
+                    }
+                })
+        }
+    }
 }
 
 fn unique_file_path(dir: &Path, filename: &str) -> PathBuf {
@@ -299,33 +424,14 @@ pub async fn take_screenshot(
 
     tauri::async_runtime::spawn_blocking(move || {
         let adb = resolve_binary("adb");
-        let output = run_command_binary_with_timeout(
-            &adb,
-            ["-s", clean_serial.as_str(), "exec-out", "screencap", "-p"],
-            ADB_SCREENSHOT_TIMEOUT,
-            MAX_SCREENSHOT_BYTES,
-        )
-        .map_err(|err| err.to_string())?;
-
-        if !output.success {
-            let err_text = output.stderr.trim();
-            return Err(if err_text.is_empty() {
-                match output.status_code {
-                    Some(code) => {
-                        format!("Failed to capture screenshot from device (exit code {code}).")
-                    }
-                    None => "Failed to capture screenshot from device.".to_string(),
-                }
-            } else {
-                format!("Failed to capture screenshot: {err_text}")
-            });
-        }
-
-        if output.stdout_truncated {
-            return Err("Screenshot exceeded maximum capture size limit.".to_string());
-        }
-
-        validate_png_payload(&output.stdout)?;
+        let png_bytes = capture_screenshot_with_fallback(clean_serial.as_str(), |args| {
+            run_command_binary_with_timeout(
+                &adb,
+                args.iter().copied(),
+                ADB_SCREENSHOT_TIMEOUT,
+                MAX_SCREENSHOT_BYTES,
+            )
+        })?;
 
         let dir = resolve_default_screenshots_dir(&app);
         std::fs::create_dir_all(&dir)
@@ -334,7 +440,7 @@ pub async fn take_screenshot(
         let filename = format_screenshot_filename(current_unix_secs());
         let full_path = unique_file_path(&dir, &filename);
 
-        std::fs::write(&full_path, &output.stdout)
+        std::fs::write(&full_path, &png_bytes)
             .map_err(|err| format!("Failed to save screenshot file: {err}"))?;
 
         let path_str = full_path
@@ -345,7 +451,7 @@ pub async fn take_screenshot(
         let saved_name = basename_any(&path_str).to_string();
         Ok(ScreenshotResult {
             path: path_str,
-            bytes: output.stdout.len(),
+            bytes: png_bytes.len(),
             message: format!("Saved {saved_name}"),
         })
     })
@@ -356,10 +462,13 @@ pub async fn take_screenshot(
 #[cfg(test)]
 mod tests {
     use super::{
-        basename_any, classify_drop_path, format_screenshot_filename, normalize_remote_dest_dir,
-        parse_adb_install_output, validate_png_payload, FileTransferAction, DEFAULT_PUSH_DEST_DIR,
+        basename_any, capture_screenshot_with_fallback, classify_drop_path, extract_screenshot_png,
+        format_screenshot_filename, normalize_remote_dest_dir, parse_adb_install_output,
+        validate_png_payload, FileTransferAction, ADB_SCREENSHOT_TIMEOUT, DEFAULT_PUSH_DEST_DIR,
+        PNG_IEND_CHUNK, PNG_MAGIC,
     };
-    use crate::process::CommandOutput;
+    use crate::process::{BinaryCommandOutput, CommandOutput};
+    use std::time::Duration;
 
     #[test]
     fn routes_apk_vs_generic_files_across_platforms() {
@@ -454,7 +563,135 @@ mod tests {
 
         let valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
         assert!(validate_png_payload(valid_png).is_ok());
+        assert!(validate_png_payload(PNG_MAGIC).is_err());
         assert!(validate_png_payload(b"").is_err());
         assert!(validate_png_payload(b"error: device offline").is_err());
+        assert!(ADB_SCREENSHOT_TIMEOUT >= Duration::from_secs(15));
+    }
+
+    #[test]
+    fn accepts_valid_png_when_screencap_emits_multi_display_warning() {
+        let mut valid_png = Vec::from(&b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"[..]);
+        valid_png.extend_from_slice(PNG_IEND_CHUNK);
+
+        let output = BinaryCommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: valid_png.clone(),
+            stdout_truncated: false,
+            stderr: "[Warning] Multiple displays were found, but no display id was specified! Defaulting to the first display found, however this may not be what you want.\n".to_string(),
+        };
+
+        assert_eq!(extract_screenshot_png(&output), Ok(valid_png.as_slice()));
+
+        let mut calls = Vec::new();
+        let captured = capture_screenshot_with_fallback("emulator-5554", |args| {
+            calls.push(args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+            Ok(output.clone())
+        })
+        .expect("valid PNG with multi-display stderr warning should succeed");
+
+        assert_eq!(captured, valid_png);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0],
+            vec!["-s", "emulator-5554", "exec-out", "screencap", "-p"]
+        );
+
+        // Also accept when adb exec-out prepends the warning text directly onto stdout.
+        let mut merged_stdout = b"[Warning] Multiple displays were found, but no display id was specified! Defaulting to the first display...\n\n".to_vec();
+        merged_stdout.extend_from_slice(&valid_png);
+        let merged_output = BinaryCommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: merged_stdout,
+            stdout_truncated: false,
+            stderr: String::new(),
+        };
+        assert_eq!(
+            extract_screenshot_png(&merged_output),
+            Ok(valid_png.as_slice())
+        );
+    }
+
+    #[test]
+    fn retries_with_primary_display_id_on_empty_or_failed_screencap() {
+        let valid_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01".to_vec();
+        let mut calls = Vec::new();
+
+        let captured = capture_screenshot_with_fallback("emulator-5554", |args| {
+            calls.push(args.iter().map(|s| (*s).to_string()).collect::<Vec<_>>());
+            if calls.len() == 1 {
+                Ok(BinaryCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: Vec::new(),
+                    stdout_truncated: false,
+                    stderr: "[Warning] Multiple displays were found, but no display id was specified!"
+                        .to_string(),
+                })
+            } else {
+                Ok(BinaryCommandOutput {
+                    status_code: Some(0),
+                    success: true,
+                    stdout: valid_png.clone(),
+                    stdout_truncated: false,
+                    stderr: String::new(),
+                })
+            }
+        })
+        .expect("fallback to display 0 should succeed");
+
+        assert_eq!(captured, valid_png);
+        assert_eq!(calls.len(), 2);
+        assert_eq!(
+            calls[0],
+            vec!["-s", "emulator-5554", "exec-out", "screencap", "-p"]
+        );
+        assert_eq!(
+            calls[1],
+            vec![
+                "-s",
+                "emulator-5554",
+                "exec-out",
+                "screencap",
+                "-d",
+                "0",
+                "-p"
+            ]
+        );
+    }
+
+    #[test]
+    fn reports_exit_status_and_stderr_when_retry_also_fails() {
+        let mut attempt = 0;
+        let err = capture_screenshot_with_fallback("emulator-5554", |_| {
+            attempt += 1;
+            Ok(BinaryCommandOutput {
+                status_code: Some(1),
+                success: false,
+                stdout: Vec::new(),
+                stdout_truncated: false,
+                stderr: if attempt == 1 {
+                    "[Warning] Multiple displays were found".to_string()
+                } else {
+                    "Invalid display id 0".to_string()
+                },
+            })
+        })
+        .expect_err("failing both attempts should return an error");
+
+        assert_eq!(attempt, 2);
+        assert!(err.contains("exit code 1"));
+        assert!(err.contains("Invalid display id 0"));
+
+        let truncated = BinaryCommandOutput {
+            status_code: Some(0),
+            success: true,
+            stdout: b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR".to_vec(),
+            stdout_truncated: true,
+            stderr: String::new(),
+        };
+        assert!(extract_screenshot_png(&truncated).is_err());
     }
 }

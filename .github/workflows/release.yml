@@ -12,6 +12,8 @@ jobs:
   publish-tauri:
     name: Build & Draft Release (${{ matrix.label }})
     runs-on: ${{ matrix.platform }}
+    # If hosted macOS runners time out, manually upload a locally built Universal .dmg to the draft.
+    continue-on-error: ${{ matrix.platform == 'macos-latest' }}
     strategy:
       fail-fast: false
       matrix:

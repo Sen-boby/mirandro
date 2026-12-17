@@ -6,6 +6,20 @@
 
 Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcpy`](https://github.com/Genymobile/scrcpy) dan `adb`, dibangun dengan **Tauri v2 (Rust)** serta **Svelte 5 + TypeScript + Tailwind CSS**. Dari satu basis kode terpadu untuk **Windows, Linux, dan macOS**, Mirandro menghadirkan tampilan desktop yang tenang dan rapi untuk mencerminkan layar (*mirroring*), mengontrol, merekam, serta mengelola perangkat Android melalui USB atau Wi-Fi.
 
+<h2 align="center">Unduh Cepat (v2.0.0-beta.4)</h2>
+
+<p align="center">
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_x64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-.exe-005FB8?style=for-the-badge" alt="Unduh Mirandro untuk Windows x64 (.exe)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_universal.dmg"><img src="https://img.shields.io/badge/macOS%20Universal-.dmg-353942?style=for-the-badge" alt="Unduh Mirandro untuk macOS Universal (.dmg)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.AppImage"><img src="https://img.shields.io/badge/Linux-.AppImage-805000?style=for-the-badge" alt="Unduh Mirandro untuk Linux (.AppImage)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.deb"><img src="https://img.shields.io/badge/Linux-.deb-A80030?style=for-the-badge" alt="Unduh Mirandro untuk Linux (.deb)" /></a>
+</p>
+
+<p align="center">
+  Windows SmartScreen: <em>Info selengkapnya → Tetap jalankan</em> · macOS: <em>Klik kanan Mirandro → Buka</em><br />
+  <a href="https://github.com/Sen-boby/mirandro/releases">Versi sebelumnya dan catatan rilis lengkap</a>
+</p>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />

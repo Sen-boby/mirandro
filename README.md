@@ -6,6 +6,20 @@
 
 Mirandro v2.0 is a lightweight, cross-platform desktop GUI for [`scrcpy`](https://github.com/Genymobile/scrcpy) and `adb`, built with **Tauri v2 (Rust)** and **Svelte 5 + TypeScript + Tailwind CSS**. From a single unified codebase for **Windows, Linux, and macOS**, it provides a calm desktop interface for mirroring, controlling, recording, and managing Android devices over USB or Wi-Fi.
 
+<h2 align="center">Quick Download (v2.0.0-beta.4)</h2>
+
+<p align="center">
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_x64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-.exe-005FB8?style=for-the-badge" alt="Download Mirandro for Windows x64 (.exe)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_universal.dmg"><img src="https://img.shields.io/badge/macOS%20Universal-.dmg-353942?style=for-the-badge" alt="Download Mirandro for macOS Universal (.dmg)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.AppImage"><img src="https://img.shields.io/badge/Linux-.AppImage-805000?style=for-the-badge" alt="Download Mirandro for Linux (.AppImage)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.deb"><img src="https://img.shields.io/badge/Linux-.deb-A80030?style=for-the-badge" alt="Download Mirandro for Linux (.deb)" /></a>
+</p>
+
+<p align="center">
+  Windows SmartScreen: <em>More info → Run anyway</em> · macOS: <em>Right-click Mirandro → Open</em><br />
+  <a href="https://github.com/Sen-boby/mirandro/releases">Older versions and full release notes</a>
+</p>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />

@@ -10,6 +10,20 @@
 
 </div>
 
+<h2 align="center" dir="rtl">تنزيل سريع <span dir="ltr">(v2.0.0-beta.4)</span></h2>
+
+<p align="center" dir="ltr">
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_x64-setup.exe"><img src="https://img.shields.io/badge/Windows%20x64-.exe-005FB8?style=for-the-badge" alt="تنزيل Mirandro لنظام Windows x64 (.exe)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_universal.dmg"><img src="https://img.shields.io/badge/macOS%20Universal-.dmg-353942?style=for-the-badge" alt="تنزيل Mirandro لنظام macOS Universal (.dmg)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.AppImage"><img src="https://img.shields.io/badge/Linux-.AppImage-805000?style=for-the-badge" alt="تنزيل Mirandro لنظام Linux (.AppImage)" /></a>
+  <a href="https://github.com/Sen-boby/mirandro/releases/download/v2.0.0-beta.4/Mirandro_2.0.0-beta.4_amd64.deb"><img src="https://img.shields.io/badge/Linux-.deb-A80030?style=for-the-badge" alt="تنزيل Mirandro لنظام Linux (.deb)" /></a>
+</p>
+
+<p align="center" dir="rtl">
+  <span dir="ltr">Windows SmartScreen</span>: <em>مزيد من المعلومات ← تشغيل على أي حال</em> · <span dir="ltr">macOS</span>: <em>انقر بزر الماوس الأيمن على Mirandro ← فتح</em><br />
+  <a href="https://github.com/Sen-boby/mirandro/releases">الإصدارات السابقة وملاحظات الإصدار الكاملة</a>
+</p>
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />

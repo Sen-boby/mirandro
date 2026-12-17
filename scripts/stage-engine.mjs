@@ -95,6 +95,25 @@ export function computeSha256(filePath) {
   return hash.digest("hex");
 }
 
+export function expandZipWithPowerShell(archivePath, extractDir) {
+  // PowerShell parses everything after -Command as code. Keep paths out of it.
+  execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      // Windows PowerShell's .NET Framework lacks the overwrite overload used by Expand-Archive.
+      "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+        "[System.IO.Compression.ZipFile]::ExtractToDirectory($env:MIRANDRO_ZIP, $env:MIRANDRO_DEST)",
+    ],
+    {
+      windowsHide: true,
+      env: { ...process.env, MIRANDRO_ZIP: archivePath, MIRANDRO_DEST: extractDir },
+    },
+  );
+}
+
 function extractArchive(archivePath, archiveType, extractDir) {
   fs.mkdirSync(extractDir, { recursive: true });
   if (archiveType === "tar.gz") {
@@ -104,19 +123,11 @@ function extractArchive(archivePath, archiveType, extractDir) {
   if (archiveType === "zip") {
     if (process.platform === "win32") {
       try {
-        execFileSync("tar", ["-xf", archivePath, "-C", extractDir]);
+        execFileSync("tar", ["-xf", archivePath, "-C", extractDir], { windowsHide: true });
       } catch {
-        execFileSync("powershell.exe", [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Expand-Archive",
-          "-LiteralPath",
-          archivePath,
-          "-DestinationPath",
-          extractDir,
-          "-Force",
-        ]);
+        // Discard any partial tar output before extracting without overwrite support.
+        fs.rmSync(extractDir, { recursive: true, force: true });
+        expandZipWithPowerShell(archivePath, extractDir);
       }
       return;
     }

@@ -1,15 +1,18 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ResolvedTheme, ThemePreference } from './types';
 
 export const THEME_STORAGE_KEY = 'mirandro-theme';
 
 export function isThemePreference(value: unknown): value is ThemePreference {
-  return value === 'system' || value === 'light' || value === 'dark';
+  return value === 'system' || value === 'day' || value === 'night';
 }
 
 export function loadThemePreference(): ThemePreference {
   try {
     if (typeof localStorage !== 'undefined') {
       const saved = localStorage.getItem(THEME_STORAGE_KEY);
+      if (saved === 'daylight' || saved === 'light') return 'day';
+      if (saved === 'dark') return 'night';
       if (isThemePreference(saved)) {
         return saved;
       }
@@ -42,38 +45,26 @@ export function resolveTheme(
   systemPrefersDark: boolean
 ): ResolvedTheme {
   if (preference === 'system') {
-    return systemPrefersDark ? 'dark' : 'light';
+    return systemPrefersDark ? 'night' : 'day';
   }
   return preference;
 }
 
-export function applyResolvedTheme(resolved: ResolvedTheme): void {
+export async function applyResolvedTheme(
+  resolved: ResolvedTheme,
+  preference: ThemePreference
+): Promise<void> {
   if (typeof document === 'undefined') {
     return;
   }
+  const scheme = resolved === 'night' ? 'dark' : 'light';
   const root = document.documentElement;
   root.dataset.theme = resolved;
-  root.style.colorScheme = resolved;
-}
+  root.style.colorScheme = scheme;
 
-export function nextThemePreference(current: ThemePreference): ThemePreference {
-  switch (current) {
-    case 'system':
-      return 'light';
-    case 'light':
-      return 'dark';
-    case 'dark':
-      return 'system';
-  }
-}
-
-export function themeLabel(preference: ThemePreference): string {
-  switch (preference) {
-    case 'system':
-      return 'System';
-    case 'light':
-      return 'Daylight';
-    case 'dark':
-      return 'Night';
+  try {
+    await getCurrentWindow().setTheme(preference === 'system' ? null : scheme);
+  } catch {
+    // Browser previews and headless tests may have no native window.
   }
 }

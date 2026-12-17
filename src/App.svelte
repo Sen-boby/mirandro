@@ -1,19 +1,18 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
   import TopBar from './lib/components/TopBar.svelte';
-  import TelemetryStrip from './lib/components/TelemetryStrip.svelte';
+  import Icon from './lib/components/Icon.svelte';
   import TabNav from './lib/components/TabNav.svelte';
   import ControlTab from './lib/components/ControlTab.svelte';
   import AppsTab from './lib/components/AppsTab.svelte';
   import FilesTab from './lib/components/FilesTab.svelte';
-  import AdvancedTab from './lib/components/AdvancedTab.svelte';
+  import SettingsTab from './lib/components/SettingsTab.svelte';
   import {
     applyResolvedTheme,
     getSystemPrefersDark,
     loadThemePreference,
-    nextThemePreference,
     resolveTheme,
     saveThemePreference,
   } from './lib/theme';
@@ -64,13 +63,13 @@
     }
   }
 
-  // Theme (System / Daylight / Night)
+  // Theme (System / Day / Night)
   let themePreference = $state<ThemePreference>(loadThemePreference());
   let systemPrefersDark = $state<boolean>(getSystemPrefersDark());
   let resolvedTheme = $derived(resolveTheme(themePreference, systemPrefersDark));
 
   $effect(() => {
-    applyResolvedTheme(resolvedTheme);
+    void applyResolvedTheme(resolvedTheme, themePreference);
   });
 
   function handleSetThemePreference(preference: ThemePreference) {
@@ -79,7 +78,7 @@
   }
 
   function handleCycleTheme() {
-    handleSetThemePreference(nextThemePreference(themePreference));
+    handleSetThemePreference(resolvedTheme === 'day' ? 'night' : 'day');
   }
 
   // Navigation
@@ -98,7 +97,7 @@
   let devicesLoading = $state(false);
   let devicesError = $state<string | null>(null);
   let selectedSerial = $state<string | null>(null);
-  let lastRefreshedAt = $state<string | null>(null);
+  let refreshVersion = $state(0);
 
   // Wi-Fi setup
   let wifiHost = $state(loadLastWifiHost());
@@ -114,6 +113,7 @@
   let customMaxFps = $state('60');
   let mirrorMode = $state<MirrorMode>('display');
   let turnScreenOff = $state(false);
+  let screenDimmed = $derived(turnScreenOff && mirrorMode === 'display');
   let stayAwake = $state(true);
   let audioEnabled = $state(true);
   let cameraAudio = $state(false);
@@ -281,26 +281,6 @@
     wifiHost.trim().length > 0 && parsedWifiPort !== null
   );
 
-  let effectiveTargetLabel = $derived.by(() => {
-    if (selectedDevice) {
-      return selectedDevice.model
-        ? `${selectedDevice.model} (${selectedDevice.serial})`
-        : selectedDevice.serial;
-    }
-    if (hasDirectWifiTarget && parsedWifiPort !== null) {
-      const host = wifiHost.trim();
-      return host.includes(':') && !host.startsWith('[')
-        ? `[${host}]:${parsedWifiPort}`
-        : `${host}:${parsedWifiPort}`;
-    }
-    return null;
-  });
-
-  let effectiveRecordDir = $derived.by(() => {
-    const custom = customRecordDir.trim();
-    return custom.length > 0 ? custom : defaultRecordDir;
-  });
-
   let canStartMirror = $derived(
     depsReady &&
       !isSessionActive &&
@@ -310,13 +290,11 @@
         (selectedDevice === null && hasDirectWifiTarget))
   );
 
-  let canTakeScreenshot = $derived(
-    Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
-  );
-
   let hasReadyDevice = $derived(
     Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
   );
+  let canTakeScreenshot = $derived(hasReadyDevice && !screenshotBusy);
+  let recordArmed = $derived(hasReadyDevice && recordEnabled);
 
   let osName = $derived.by(() => {
     switch (deps?.os) {
@@ -349,14 +327,6 @@
       return err.message;
     }
     return String(err);
-  }
-
-  function nowTimeLabel(): string {
-    return new Date().toLocaleTimeString([], {
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    });
   }
 
   // Sync telemetry polling target whenever selected ready device changes.
@@ -549,9 +519,11 @@
     try {
       const list = await invoke<AdbDevice[]>('list_devices');
       devices = list;
-      lastRefreshedAt = nowTimeLabel();
+      refreshVersion += 1;
 
-      if (preferredSerial && list.some((d) => d.serial === preferredSerial)) {
+      if (isSessionActive && session.target) {
+        selectedSerial = list.find((d) => d.serial === session.target)?.serial ?? null;
+      } else if (preferredSerial && list.some((d) => d.serial === preferredSerial)) {
         selectedSerial = preferredSerial;
       } else if (selectedSerial && list.some((d) => d.serial === selectedSerial)) {
         // Keep current selection when still present.
@@ -590,14 +562,11 @@
           : result.status === 'refused' || result.status === 'timeout'
             ? 'warning'
             : 'error',
-        text: result.message,
-        meta:
-          result.latency_ms !== null
-            ? `${result.host}:${result.port} · ${result.latency_ms} ms`
-            : `${result.host}:${result.port}`,
+        text: result.reachable ? 'Phone reachable' : 'Phone unreachable',
+        meta: result.latency_ms !== null ? `${result.latency_ms} ms` : undefined,
       };
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -632,16 +601,16 @@
           : result.probe?.status === 'refused' || result.probe?.status === 'timeout'
             ? 'warning'
             : 'error',
-        text: result.message,
-        meta: [result.target, latency].filter(Boolean).join(' · ') || undefined,
+        text: result.success ? 'Wi-Fi connected' : 'Could not connect. Check the IP and port.',
+        meta: latency,
       };
 
       if (result.success) {
         saveLastWifiHost(host);
         await refreshDevices(result.target);
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -652,7 +621,7 @@
     if (!usb) {
       wifiNotice = {
         tone: 'warning',
-        text: 'Connect an authorized USB device first to enable ADB over TCP/IP.',
+        text: 'Connect a phone by USB first.',
       };
       return;
     }
@@ -682,26 +651,23 @@
           wifiHost = detectedIp;
           wifiNotice = {
             tone: 'success',
-            text: `TCP/IP enabled on ${detectedIp}:${parsedWifiPort}. Unplug USB and click Connect Wi-Fi.`,
-            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+            text: 'Wi-Fi enabled. Unplug USB and select Connect Wi-Fi.',
           };
         } else {
           wifiNotice = {
             tone: 'success',
-            text: `${result.message} Connect phone to Wi-Fi, enter its IP, and click Connect Wi-Fi.`,
-            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+            text: 'Wi-Fi enabled. Check the phone IP before connecting.',
           };
         }
         await refreshDevices();
       } else {
         wifiNotice = {
           tone: 'error',
-          text: result.message,
-          meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+          text: 'Could not enable Wi-Fi.',
         };
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -712,7 +678,7 @@
     if (!usb) {
       wifiNotice = {
         tone: 'warning',
-        text: 'Connect an authorized USB device first to detect its Wi-Fi IP.',
+        text: 'Connect a phone by USB first.',
       };
       return;
     }
@@ -727,8 +693,7 @@
         wifiHost = detectedIp;
         wifiNotice = {
           tone: 'success',
-          text: `Detected Wi-Fi IP ${detectedIp}`,
-          meta: usb.model ?? usb.serial,
+          text: 'Phone IP detected.',
         };
       } else {
         wifiNotice = {
@@ -736,8 +701,8 @@
           text: 'Could not detect a Wi-Fi IP on the USB device. Ensure Wi-Fi is connected on the phone.',
         };
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -758,14 +723,14 @@
       camera_audio: cameraAudio,
       camera_rotation: cameraRotation,
       camera_flip: cameraFlip,
-      record_enabled: recordEnabled,
+      record_enabled: recordArmed,
       record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
     };
   }
 
   async function handleTakeScreenshot() {
-    if (!canTakeScreenshot || !selectedDevice || screenshotBusy) {
+    if (!canTakeScreenshot || !selectedDevice) {
       return;
     }
 
@@ -774,6 +739,7 @@
     screenshotOpenError = null;
     try {
       const result = await invoke<ScreenshotResult>('take_screenshot', {
+        saveDir: customRecordDir || null,
         serial: selectedDevice.serial,
       });
       lastScreenshotPath = result.path;
@@ -909,7 +875,7 @@
     const clamped = Math.max(0, Math.min(100, Math.round(nextPercent)));
     brightnessPercent = clamped;
 
-    if (!hasReadyDevice || !selectedDevice || turnScreenOff) {
+    if (!hasReadyDevice || !selectedDevice || screenDimmed) {
       return;
     }
 
@@ -952,7 +918,7 @@
   }
 
   async function handleSetBrightnessAuto() {
-    if (!hasReadyDevice || !selectedDevice || turnScreenOff || brightnessUpdating) {
+    if (!hasReadyDevice || !selectedDevice || screenDimmed || brightnessUpdating) {
       return;
     }
 
@@ -1071,242 +1037,215 @@
       unlistenTelemetry?.();
     };
   });
+
+  let locked = $derived(isSessionActive || sessionBusy);
+  let recording = $derived(session.is_recording && session.status === 'live');
+  let elapsed = $state(0);
+  $effect(() => {
+    if (!recording) return;
+    const start = performance.now();
+    elapsed = 0;
+    const timer = setInterval(() => {
+      elapsed = Math.floor((performance.now() - start) / 1000);
+    }, 1000);
+    return () => clearInterval(timer);
+  });
+
+  let canvas = $state<HTMLElement>();
+  $effect(() => {
+    // Files stays mounted to preserve transfers, so reset the shared scroll position here.
+    void activeTab;
+    if (canvas) canvas.scrollTop = 0;
+  });
+
+  async function openWirelessSetup() {
+    activeTab = 'settings';
+    await tick();
+    document.getElementById('wifi-host-input')?.focus();
+  }
 </script>
 
-<div class="min-h-full bg-window text-ink-primary">
-  <div class="mx-auto flex w-full max-w-[820px] flex-col gap-3 px-4 py-3.5 sm:px-5 sm:py-4">
-    <!-- Top Device & Status Bar -->
-    <TopBar
-      {devices}
-      {selectedSerial}
-      {devicesLoading}
-      adbFound={adbAvailable}
-      {canTakeScreenshot}
-      {screenshotBusy}
-      {session}
-      {engineStatus}
-      {themePreference}
-      {resolvedTheme}
-      onSelectSerial={(serial) => {
-        selectedSerial = serial;
-      }}
-      onRefreshDevices={() => refreshDevices()}
-      onTakeScreenshot={handleTakeScreenshot}
-      onCycleTheme={handleCycleTheme}
-    />
+<div class="workspace">
+  <TopBar
+    {devices}
+    {selectedDevice}
+    {devicesLoading}
+    {locked}
+    liveTarget={session.status === 'live' ? session.target : null}
+    {telemetry}
+    {resolvedTheme}
+    onSelectSerial={(serial) => selectedSerial = serial}
+    onRefreshDevices={() => adbAvailable ? refreshDevices() : refreshAll()}
+    onConnect={openWirelessSetup}
+    onCycleTheme={handleCycleTheme}
+  />
 
-    <main class="flex flex-col gap-3">
-      <!-- Live Telemetry Strip -->
-      <TelemetryStrip {session} {telemetry} />
+  <TabNav {activeTab} {missingDeps} onSelectTab={(tab) => activeTab = tab} />
 
-      <!-- Missing Dependency Alert (always visible regardless of active tab) -->
-      {#if missingDeps}
-        <div
-          class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn-border bg-warn-bg px-3.5 py-2 text-[12px] text-warn"
-          role="alert"
-        >
-          <span class="min-w-0 break-words">
-            Missing external tool ({!scrcpyAvailable && !adbAvailable
-              ? 'scrcpy & adb'
-              : !scrcpyAvailable
-                ? 'scrcpy'
-                : 'adb'}):
-            <code
-              class="ml-1 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
-            >
-              {currentInstallHint}
-            </code>
-          </span>
-          <button
-            type="button"
-            onclick={handleRecheckEngine}
-            disabled={recheckingEngine || depsLoading}
-            class="ui-btn-secondary h-[28px] px-2.5 text-[11.5px]"
-          >
-            {recheckingEngine || depsLoading ? 'Checking...' : 'Recheck'}
-          </button>
-        </div>
-      {:else if depsError}
-        <div
-          class="rounded-md border border-danger-border bg-danger-bg px-3.5 py-2 text-[12px] text-danger"
-          role="alert"
-        >
-          {depsError}
-        </div>
-      {/if}
-
-      <!-- Tab Navigation -->
-      <TabNav
-        {activeTab}
-        {missingDeps}
-        onSelectTab={(tab) => {
-          activeTab = tab;
+  <main bind:this={canvas}>
+    <FilesTab active={activeTab === 'files'} {selectedDevice} adbFound={adbAvailable} />
+    {#if activeTab === 'control'}
+      <ControlTab
+        {locked}
+        {quality}
+        {customMaxSize}
+        {customBitRate}
+        {customMaxFps}
+        customValidationError={parsedCustomQuality.error}
+        {mirrorMode}
+        turnScreenOff={screenDimmed}
+        {stayAwake}
+        {audioEnabled}
+        {cameraAudio}
+        {cameraRotation}
+        {cameraFlip}
+        {orientationBusy}
+        {hasReadyDevice}
+        {deviceBrightness}
+        {brightnessPercent}
+        {brightnessLoading}
+        {brightnessUpdating}
+        {brightnessError}
+        {sessionBusy}
+        onSelectQuality={(preset) => {
+          quality = preset;
         }}
+        onSelectMirrorMode={(mode) => {
+          mirrorMode = mode;
+        }}
+        onChangeCustomMaxSize={(val) => {
+          customMaxSize = val;
+        }}
+        onChangeCustomBitRate={(val) => {
+          customBitRate = val;
+        }}
+        onChangeCustomMaxFps={(val) => {
+          customMaxFps = val;
+        }}
+        onToggleTurnScreenOff={() => {
+          turnScreenOff = !turnScreenOff;
+          if (turnScreenOff && brightnessDebounceTimer !== null) {
+            clearBrightnessDebounce();
+            brightnessUpdating = false;
+            if (deviceBrightness) brightnessPercent = deviceBrightness.percent;
+          }
+        }}
+        onToggleStayAwake={() => {
+          stayAwake = !stayAwake;
+        }}
+        onToggleAudio={() => {
+          audioEnabled = !audioEnabled;
+        }}
+        onToggleCameraAudio={() => {
+          cameraAudio = !cameraAudio;
+        }}
+        onSelectCameraRotation={handleSelectCameraRotation}
+        onToggleCameraFlip={handleToggleCameraFlip}
+        onChangeBrightness={handleChangeBrightness}
+        onSetBrightnessAuto={handleSetBrightnessAuto}
       />
+    {:else if activeTab === 'apps'}
+      <AppsTab
+        {refreshVersion}
+        {selectedDevice}
+        adbFound={adbAvailable}
+        scrcpyFound={scrcpyAvailable}
+        buildLaunchConfig={buildMirrorConfig}
+      />
+    {:else if activeTab === 'settings'}
+      <SettingsTab
+        {deps}
+        {depsLoading}
+        {depsError}
+        {missingDeps}
+        {engineStatus}
+        {recheckingEngine}
+        {engineError}
+        installHint={currentInstallHint}
+        {osName}
+        {themePreference}
+        {wifiHost}
+        {wifiPort}
+        {parsedWifiPort}
+        {wifiBusy}
+        {wifiNotice}
+        {readyUsbDevice}
+        {defaultScreenshotsDir}
+        {defaultRecordDir}
+        {customRecordDir}
+        isSessionActive={locked || screenshotBusy}
+        {openingFolder}
+        {recordOpenError}
+        onSetThemePreference={handleSetThemePreference}
+        onChangeWifiHost={(val) => {
+          wifiHost = val;
+          wifiNotice = null;
+        }}
+        onChangeWifiPort={(val) => {
+          wifiPort = val;
+          wifiNotice = null;
+        }}
+        onProbeTcp={handleProbeTcp}
+        onConnectWifi={handleConnectWifi}
+        onEnableTcpip={handleEnableTcpip}
+        onDetectWifiIp={handleDetectWifiIp}
+        onChangeCustomRecordDir={(val) => {
+          customRecordDir = val;
+          recordOpenError = null;
+        }}
+        onResetRecordDir={() => {
+          customRecordDir = '';
+          recordOpenError = null;
+        }}
+        onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
+        onSetEnginePreference={handleSetEnginePreference}
+        onRecheckEngine={handleRecheckEngine}
+      />
+    {/if}
+  </main>
 
-      <!-- Active Tab Panel -->
-      {#if activeTab === 'control'}
-        <ControlTab
-          {devices}
-          {devicesLoading}
-          {devicesError}
-          {selectedSerial}
-          adbFound={adbAvailable}
-          {quality}
-          {customMaxSize}
-          {customBitRate}
-          {customMaxFps}
-          customValidationError={parsedCustomQuality.error}
-          {mirrorMode}
-          {turnScreenOff}
-          {stayAwake}
-          {audioEnabled}
-          {cameraAudio}
-          {cameraRotation}
-          {cameraFlip}
-          {orientationBusy}
-          {hasReadyDevice}
-          {deviceBrightness}
-          {brightnessPercent}
-          {brightnessLoading}
-          {brightnessUpdating}
-          {brightnessError}
-          {recordEnabled}
-          {effectiveRecordDir}
-          {session}
-          {sessionBusy}
-          {sessionActionError}
-          {effectiveTargetLabel}
-          {canStartMirror}
-          {canTakeScreenshot}
-          {screenshotBusy}
-          {screenshotNotice}
-          {lastScreenshotPath}
-          {openingFolder}
-          {screenshotOpenError}
-          onRefreshDevices={() => refreshDevices()}
-          onSelectSerial={(serial) => {
-            selectedSerial = serial;
-          }}
-          onSelectQuality={(preset) => {
-            quality = preset;
-          }}
-          onSelectMirrorMode={(mode) => {
-            mirrorMode = mode;
-          }}
-          onChangeCustomMaxSize={(val) => {
-            customMaxSize = val;
-          }}
-          onChangeCustomBitRate={(val) => {
-            customBitRate = val;
-          }}
-          onChangeCustomMaxFps={(val) => {
-            customMaxFps = val;
-          }}
-          onToggleTurnScreenOff={() => {
-            turnScreenOff = !turnScreenOff;
-            if (turnScreenOff) {
-              clearBrightnessDebounce();
-            }
-          }}
-          onToggleStayAwake={() => {
-            stayAwake = !stayAwake;
-          }}
-          onToggleAudio={() => {
-            audioEnabled = !audioEnabled;
-          }}
-          onToggleCameraAudio={() => {
-            cameraAudio = !cameraAudio;
-          }}
-          onSelectCameraRotation={handleSelectCameraRotation}
-          onToggleCameraFlip={handleToggleCameraFlip}
-          onChangeBrightness={handleChangeBrightness}
-          onSetBrightnessAuto={handleSetBrightnessAuto}
-          onToggleRecord={() => {
-            recordEnabled = !recordEnabled;
-          }}
-          onStartMirror={handleStartMirror}
-          onStopMirror={handleStopMirror}
-          onTakeScreenshot={handleTakeScreenshot}
-          onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
-          onOpenAdvanced={() => {
-            activeTab = 'advanced';
-          }}
-        />
-      {:else if activeTab === 'apps'}
-        <AppsTab
-          {selectedDevice}
-          adbFound={adbAvailable}
-          scrcpyFound={scrcpyAvailable}
-          buildLaunchConfig={buildMirrorConfig}
-        />
-      {:else if activeTab === 'files'}
-        <FilesTab
-          {selectedDevice}
-          adbFound={adbAvailable}
-          {defaultScreenshotsDir}
-          {lastScreenshotPath}
-          {screenshotBusy}
-          {screenshotNotice}
-          {openingFolder}
-          {screenshotOpenError}
-          onTakeScreenshot={handleTakeScreenshot}
-          onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
-        />
-      {:else}
-        <AdvancedTab
-          {deps}
-          {depsLoading}
-          {depsError}
-          {missingDeps}
-          {engineStatus}
-          {recheckingEngine}
-          {engineError}
-          installHint={currentInstallHint}
-          {osName}
-          {themePreference}
-          {wifiHost}
-          {wifiPort}
-          {parsedWifiPort}
-          {wifiBusy}
-          {wifiNotice}
-          {readyUsbDevice}
-          {defaultRecordDir}
-          {customRecordDir}
-          {isSessionActive}
-          {openingFolder}
-          {recordOpenError}
-          onSetThemePreference={handleSetThemePreference}
-          onChangeWifiHost={(val) => {
-            wifiHost = val;
-          }}
-          onChangeWifiPort={(val) => {
-            wifiPort = val;
-          }}
-          onProbeTcp={handleProbeTcp}
-          onConnectWifi={handleConnectWifi}
-          onEnableTcpip={handleEnableTcpip}
-          onDetectWifiIp={handleDetectWifiIp}
-          onChangeCustomRecordDir={(val) => {
-            customRecordDir = val;
-            recordOpenError = null;
-          }}
-          onResetRecordDir={() => {
-            customRecordDir = '';
-            recordOpenError = null;
-          }}
-          onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
-          onSetEnginePreference={handleSetEnginePreference}
-          onRecheckEngine={handleRecheckEngine}
-        />
-      {/if}
-    </main>
-
-    <footer class="flex flex-wrap items-center justify-between gap-2 pt-1 text-[11.5px] text-ink-secondary">
-      <span>Mirandro v2.0 &middot; {osName}</span>
-      {#if lastRefreshedAt}
-        <span class="font-mono text-[11px] tabular-nums">Devices refreshed {lastRefreshedAt}</span>
-      {/if}
-    </footer>
-  </div>
+  <footer class="ui-card">
+    {#if sessionActionError || session.status === 'error'}
+      <p role="alert">{sessionActionError || session.message || 'Mirror stopped unexpectedly'}</p>
+    {:else if missingDeps || depsError || engineError}
+      <p role="alert">Engine unavailable. Check Settings.</p>
+    {:else if devicesError}
+      <p role="alert">Could not load phones. Try again.</p>
+    {/if}
+    {#if screenshotNotice}
+      <div class="capture" role="status">
+        {#if screenshotNotice.tone === 'success' && lastScreenshotPath}
+          <button class="underline" disabled={openingFolder}
+            onclick={() => lastScreenshotPath && handleRevealInFileManager(lastScreenshotPath, 'screenshot')}>
+            Show saved image
+          </button>
+        {:else}
+          <span class="text-danger">{screenshotNotice.text}</span>
+        {/if}
+        {#if screenshotOpenError}<span class="text-danger">{screenshotOpenError}</span>{/if}
+        <button onclick={() => screenshotNotice = null}>Dismiss</button>
+      </div>
+    {/if}
+    <div class="actions">
+      <button class="pill" disabled={!canTakeScreenshot} onclick={handleTakeScreenshot}>
+        <Icon name="shot" />{screenshotBusy ? 'Saving…' : 'Screenshot'}
+      </button>
+      <button class="pill" class:recording aria-pressed={locked ? session.is_recording : recordArmed}
+        disabled={locked || !hasReadyDevice} title="Record when mirroring starts"
+        onclick={() => recordEnabled = !recordEnabled}>
+        <Icon name="record" />
+        {#if recording}
+          Recording {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}
+        {:else}
+          Record
+        {/if}
+      </button>
+      <button class="primary" class:stop={isSessionActive}
+        disabled={isSessionActive ? sessionBusy : !canStartMirror}
+        onclick={isSessionActive ? handleStopMirror : handleStartMirror}>
+        <Icon name={isSessionActive ? 'stop' : 'start'} />
+        {isSessionActive ? 'Stop Mirror' : 'Start Mirror'}
+      </button>
+    </div>
+  </footer>
 </div>

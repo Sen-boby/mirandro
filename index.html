@@ -10,8 +10,11 @@
         var pref = 'system';
         try {
           var saved = localStorage.getItem(key);
-          if (saved === 'light' || saved === 'dark' || saved === 'system') {
+          if (saved === 'daylight' || saved === 'light') saved = 'day';
+          if (saved === 'dark') saved = 'night';
+          if (saved === 'day' || saved === 'night' || saved === 'system') {
             pref = saved;
+            if (localStorage.getItem(key) !== pref) localStorage.setItem(key, pref);
           }
         } catch (e) {
           // Ignore storage read errors before paint.
@@ -19,10 +22,10 @@
         var prefersDark =
           typeof window.matchMedia === 'function' &&
           window.matchMedia('(prefers-color-scheme: dark)').matches;
-        var resolved = pref === 'system' ? (prefersDark ? 'dark' : 'light') : pref;
+        var resolved = pref === 'system' ? (prefersDark ? 'night' : 'day') : pref;
         var root = document.documentElement;
         root.dataset.theme = resolved;
-        root.style.colorScheme = resolved;
+        root.style.colorScheme = resolved === 'night' ? 'dark' : 'light';
       })();
     </script>
   </head>

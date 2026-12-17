@@ -186,18 +186,14 @@ pub fn is_executable_file(path: &Path) -> bool {
     let Ok(metadata) = std::fs::metadata(path) else {
         return false;
     };
-    if !metadata.is_file() {
-        return false;
-    }
-
     #[cfg(unix)]
     {
-        metadata.permissions().mode() & 0o111 != 0
+        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
     }
 
     #[cfg(not(unix))]
     {
-        true
+        metadata.is_file()
     }
 }
 
@@ -532,13 +528,27 @@ mod tests {
     #[cfg(unix)]
     use super::run_command_spec_with_timeout;
     use super::{
-        build_command_from_spec, build_long_lived_command_from_spec, run_command_with_timeout,
-        ProcessError,
+        build_command_from_spec, build_long_lived_command_from_spec, is_executable_file,
+        run_command_with_timeout, ProcessError,
     };
     use crate::engine::CommandSpec;
     use std::ffi::OsStr;
     use std::path::PathBuf;
     use std::time::Duration;
+
+    #[test]
+    fn executable_check_requires_a_regular_file_and_unix_execute_bits() {
+        let executable = std::env::current_exe().unwrap();
+        assert!(is_executable_file(&executable));
+        assert!(!is_executable_file(executable.parent().unwrap()));
+
+        let file = std::env::temp_dir().join(format!("mirandro-probe-{}", std::process::id()));
+        std::fs::File::create_new(&file).unwrap();
+        let accepted = is_executable_file(&file);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(accepted, cfg!(not(unix)));
+        assert!(!is_executable_file(&file));
+    }
 
     #[test]
     fn reports_missing_executable_cleanly() {

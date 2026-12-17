@@ -10,7 +10,7 @@ Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcp
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="./assets/mirandro-v2-night.png" />
     <source media="(prefers-color-scheme: light)" srcset="./assets/mirandro-v2-daylight.png" />
-    <img src="./assets/mirandro-v2-daylight.png" alt="Antarmuka desktop Mirandro v2.0 menampilkan kontrol perangkat, preset kualitas, dan telemetri langsung" width="760" />
+    <img src="./assets/mirandro-v2-daylight.png" alt="Tab Mirror Mirandro v2.0 saat ponsel belum terhubung, dengan panel View, Quality, Quick Toggles, dan Brightness" width="760" />
   </picture>
 </p>
 
@@ -19,17 +19,17 @@ Mirandro v2.0 adalah antarmuka desktop lintas platform yang ringan untuk [`scrcp
 ## Fitur Utama
 
 - **Mesin Bawaan Tanpa CLI (*Zero-CLI Bundled Engine*):** Paket rilis resmi sudah menyertakan biner `scrcpy` v5.1 dan `adb` yang tidak dimodifikasi — tidak perlu instalasi lewat CMD, PowerShell, atau Terminal.
-- **Tema Ganda Daylight & Night:** Beralih dengan mudah antara tampilan **System**, **Daylight**, dan **Night** lewat pengalih tema di header atau melalui **Advanced -> Appearance**.
+- **Tema Day dan Night** dapat mengikuti tampilan sistem atau tetap menggunakan tema pilihan Anda.
 - **Penemuan ADB USB & Wi-Fi dengan Pra-Cek TCP (*Pre-Flight TCP Probe*):** Mendeteksi perangkat ADB USB dan nirkabel secara otomatis, mengisi alamat IP Wi-Fi ponsel secara otomatis, serta menjalankan pemeriksaan keterjangkauan TCP sebelum memulai sesi.
 - **Preset Kualitas:** Beralih dengan mudah antara **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), dan batas **Custom** (ukuran maksimum, bitrate video, serta FPS maksimum).
-- **Kontrol Kecerahan Perangkat (*Device Brightness*):** Atur kecerahan layar ponsel langsung dari tab **Control** menggunakan penggeser `0%–100%`, input angka, dan tombol **Auto** (tersedia saat **Turn screen off** tidak aktif).
-- **Telemetri Langsung:** Pemantauan waktu nyata untuk FPS, ping jaringan, tingkat baterai, status pengisian daya, dan suhu perangkat.
+- **Quick Toggles** di tab **Mirror** memudahkan Anda mengatur **Dim Screen**, **Stay Awake**, dan **Sound**.
+- **Telemetri** di bilah atas menampilkan tingkat baterai, suhu, dan latensi jika tersedia.
 - **System Tray:** Menu baki sistem bawaan yang menampilkan status sesi secara langsung, dilengkapi pintasan tampilkan/sembunyikan jendela serta aksi Mulai/Hentikan Mirror.
 - **Perekaman Layar yang Aman (`.mkv`):** Merekam sesi mirroring ke file `.mkv` dengan penghentian proses yang halus agar wadah video tersimpan sempurna tanpa rusak.
 - **Peluncur Aplikasi *Virtual Display*:** Menjalankan aplikasi Android tertentu di jendela layar virtual tersendiri tanpa membangunkan atau mengganggu layar utama ponsel.
 - **Seret & Lepas (*Drag-and-Drop*) APK dan Kirim File:** Seret file `.apk` ke aplikasi untuk menginstalnya otomatis via `adb`, atau seret file apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
-- **Tangkapan Layar Sekali Klik dengan Buka Folder:** Ambil tangkapan layar PNG resolusi penuh langsung ke komputer Anda dan buka lokasinya seketika di Finder, File Explorer, atau pengelola file Linux.
-- **Mirroring Kamera dengan Orientasi & Flip:** Alirkan kamera depan atau belakang perangkat Android langsung ke desktop Anda melalui `scrcpy`, atur orientasi (`0°`, `90°`, `180°`, `270°`) serta **Flip** yang diterapkan secara langsung (*live apply*) di **Control**, dengan mikrofon ponsel dibisukan secara bawaan untuk mencegah umpan balik suara (*feedback*) speaker.
+- **Tangkapan layar** disimpan di komputer dalam format PNG beresolusi penuh. Klik **Show saved image** untuk melihat lokasi file.
+- **Mirroring kamera** memungkinkan Anda menampilkan kamera depan atau belakang serta memutar dan membalik gambar selama sesi. Mikrofon dinonaktifkan secara bawaan.
 
 ## Instalasi (Tanpa CLI)
 
@@ -52,29 +52,29 @@ Cukup instal, buka Mirandro, colokkan ponsel Android Anda, dan mulai mirroring.
 ### Langkah 2 — Mirroring via USB
 
 1. Hubungkan perangkat Android Anda ke komputer via USB dan buka Mirandro.
-2. Klik **Refresh** di bilah atas (*top bar*), lalu pilih perangkat Anda dari daftar perangkat.
-3. Pada tab **Control**, pilih preset kualitas: **Saver** (`960p · 2M · 30fps`), **Balanced** (`1080p · 3M · 60fps`), **Sharp** (`1600p · 6M · 60fps`), atau **Custom**.
+2. Klik **Refresh phones** di bilah atas, lalu pilih ponsel Anda.
+3. Di tab **Mirror**, pilih **Phone Screen** pada panel **View**, lalu pilih **Saver**, **Balanced**, **Sharp**, atau **Custom** pada panel **Quality**.
 4. Klik **Start Mirror** untuk membuka jendela mirroring secara langsung.
 
 ### Langkah 3 — Beralih ke Nirkabel (Wi-Fi ADB)
 
 1. Pastikan ponsel dan komputer terhubung ke jaringan Wi-Fi yang sama saat ponsel masih tersambung lewat USB.
-2. Buka tab **Advanced**, lalu klik **Enable TCP/IP** (atau **Detect IP**) — Mirandro akan mengaktifkan port `5555` dan mengisi alamat IP Wi-Fi ponsel Anda secara otomatis.
-3. Cabut kabel USB, lalu klik **Probe** untuk mengecek keterjangkauan atau **Connect Wi-Fi** untuk langsung tersambung.
+2. Buka **Settings → Wireless Setup**, lalu klik **Enable Wi-Fi**. Periksa **Phone IP** dan **Port** (bawaan `5555`). Jika alamat masih kosong, klik **Detect IP** atau masukkan secara manual.
+3. Cabut kabel USB, lalu klik **Connect Wi-Fi**. Untuk menguji koneksi terlebih dahulu, buka **Engine & Diagnostics** dan klik **Test Wi-Fi**.
 4. Pilih perangkat nirkabel tersebut di bilah atas, kemudian klik **Start Mirror**.
 
 ### Langkah 4 — Perekaman & Mirroring Kamera
 
-- **Rekam Layar (`.mkv`):** Aktifkan tombol **Record (`.mkv`)** sebelum memulai sesi. Setelah selesai, klik **Stop** agar Mirandro menghentikan `scrcpy` secara halus sehingga file `.mkv` tersimpan rapi tanpa korup.
-- **Mirroring Kamera, Orientasi & Flip (Android 12+):** Ubah **Video Source** ke **Front Camera** atau **Back Camera** sebelum mengklik **Start Mirror** untuk menampilkan umpan kamera ponsel langsung di desktop Anda. Gunakan pilihan orientasi (`0°`, `90°`, `180°`, `270°`) dan tombol **Flip** di tab **Control** — perubahan diterapkan secara langsung (*live apply*) saat sesi kamera berjalan. Audio mikrofon ponsel dibisukan secara bawaan untuk mencegah *feedback* speaker; jika Anda menggunakan headphone, aktifkan opsi **Camera Mic Audio**.
+- **Perekaman** — Setelah ponsel terhubung, aktifkan **Record** sebelum mengeklik **Start Mirror**. Klik **Stop Mirror** untuk menyelesaikan rekaman `.mkv`. Pilih lokasi penyimpanan di **Settings → Save Folder**.
+- **Kamera (Android 12+)** — Di **Mirror → View**, pilih **Front Cam** atau **Back Cam**. Untuk menyertakan suara mikrofon, klik **Mic Off** sebelum memulai sesi. Gunakan **Rotate** dan **Flip** selama sesi berlangsung.
 
 ### Langkah 5 — Utilitas Harian
 
-- **Kecerahan Perangkat (*Device Brightness*):** Pada tab **Control**, sesuaikan kecerahan layar ponsel menggunakan penggeser `0%–100%`, masukkan angka persentase secara langsung, atau aktifkan tombol **Auto** saat opsi **Turn screen off** dalam keadaan mati.
-- **Tema Daylight & Night:** Ganti tema antara **System**, **Daylight**, dan **Night** kapan saja melalui pengalih tema di header atau di **Advanced -> Appearance**.
-- **Tab Apps:** Klik **Refresh**, cari aplikasi yang terpasang, lalu klik aplikasi tersebut untuk menjalankannya di **Virtual Display** tersendiri tanpa mengganggu layar utama ponsel. *(Catatan keamanan: hindari meluncurkan atau mengutak-atik aplikasi VPN seperti `com.tailscale.ipn` saat berada dalam sesi jarak jauh yang aktif, karena gangguan pada VPN dapat memutus koneksi Anda.)*
-- **Tab Files:** Seret dan lepas file `.apk` ke area drop untuk menginstalnya secara otomatis melalui `adb`, atau seret file lain apa pun untuk langsung mengirimkannya ke `/sdcard/Download/`.
-- **Screenshot & Open Folder:** Klik **Screenshot** di **Top Bar**, tab **Control**, atau tab **Files** untuk menyimpan tangkapan layar `.png` beresolusi penuh, lalu klik **Open Folder** untuk langsung membuka lokasi file di Finder, File Explorer, atau pengelola file Linux.
+- **Kecerahan** — Di tab **Mirror**, nonaktifkan **Dim Screen** untuk mengatur kecerahan dengan penggeser **Brightness** atau pilih **Auto**.
+- **Tampilan** — Gunakan bilah atas untuk beralih antara **Day** dan **Night**. Pilih **System** di **Settings → Appearance** agar tema mengikuti sistem.
+- **Apps** — Cari aplikasi yang terpasang, lalu klik untuk membukanya di layar virtual terpisah. *(Catatan keamanan: hindari meluncurkan atau mengutak-atik aplikasi VPN seperti `com.tailscale.ipn` saat berada dalam sesi jarak jauh yang aktif, karena gangguan pada VPN dapat memutus koneksi Anda.)*
+- **Files** — Seret dan lepas APK untuk memasangnya. File lain dikirim ke **Phone folder** (bawaan `/sdcard/Download/`).
+- **Tangkapan layar** — Klik **Screenshot** di bilah bawah, lalu **Show saved image** untuk melihat lokasi file PNG.
 - **System Tray:** Klik ikon Mirandro di baki sistem untuk memantau status sesi secara langsung, menampilkan atau menyembunyikan jendela utama, memulai/menghentikan mirroring, atau keluar dari aplikasi dengan bersih.
 
 ## Opsional: Cadangan System PATH & Pengguna Lanjutan
@@ -82,7 +82,7 @@ Cukup instal, buka Mirandro, colokkan ponsel Android Anda, dan mulai mirroring.
 Sebagian besar pengguna tidak perlu menyentuh perintah CLI. Namun, Mirandro tetap mendukung biner yang terpasang di sistem untuk kebutuhan lanjutan:
 
 - **Fallback Otomatis & Atomik:** Pada distro Linux dengan pustaka bersama (*shared libraries*) yang tidak kompatibel atau lingkungan terbatas saat biner bawaan tidak dapat berjalan, Mirandro otomatis beralih ke pasangan `scrcpy` dan `adb` di `System PATH` secara utuh (*atomic*).
-- **Pilihan Sumber Mesin Manual (*Engine Source*):** Buka tab **Advanced** untuk mengganti **Engine Source** antara **`Auto (Bundled)`** dan **`System PATH`**, lalu klik **Recheck Engine** untuk memverifikasi ulang biner aktif. Mode `System PATH` sangat berguna bagi pengguna Android Studio atau Homebrew yang ingin berbagi server `adb` yang sama pada port `5037`.
+- **Pilihan mesin** — Buka **Settings → Engine & Diagnostics**, pilih **Built-in Engine** atau **System PATH**, lalu klik **Recheck Engine** untuk memeriksa versi yang aktif. Mode `System PATH` sangat berguna bagi pengguna Android Studio atau Homebrew yang ingin berbagi server `adb` yang sama pada port `5037`.
 
 Jika Anda memilih atau membutuhkan biner yang terpasang di sistem:
 

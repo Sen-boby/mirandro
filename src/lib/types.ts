@@ -125,11 +125,11 @@ export interface TelemetrySnapshot {
   error: string | null;
 }
 
-export type TabId = 'control' | 'apps' | 'files' | 'advanced';
+export type TabId = 'control' | 'apps' | 'files' | 'settings';
 
-export type ThemePreference = 'system' | 'light' | 'dark';
+export type ThemePreference = 'system' | 'day' | 'night';
 
-export type ResolvedTheme = 'light' | 'dark';
+export type ResolvedTheme = 'day' | 'night';
 
 export interface WifiNotice {
   tone: 'success' | 'warning' | 'error';
@@ -147,6 +147,7 @@ export interface LaunchAppResult {
 export type FileTransferAction = 'install_apk' | 'push_file';
 
 export interface FileActionResult {
+  bytes: number | null;
   action: FileTransferAction;
   success: boolean;
   source_path: string;

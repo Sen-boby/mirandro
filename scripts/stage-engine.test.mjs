@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { stageEngine } from "./stage-engine.mjs";
+import { expandZipWithPowerShell, stageEngine } from "./stage-engine.mjs";
 
 const SCRIPTS_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(SCRIPTS_DIR, "..");
@@ -243,6 +243,20 @@ test("full staging extracts valid zip fixture and strips wrapper folder for wind
   }
 });
 
+test("Windows ZIP fallback preserves spaces and PowerShell metacharacters in paths", {
+  skip: process.platform !== "win32",
+}, () => {
+  const workDir = makeTempDir("mirandro & staging-");
+  try {
+    const { archivePath } = createZipFixture(workDir, null, { "adb.exe": "fixture" });
+    const outDir = path.join(workDir, "output $folder");
+    expandZipWithPowerShell(archivePath, outDir);
+    assert.equal(fs.readFileSync(path.join(outDir, "adb.exe"), "utf8"), "fixture");
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
 test("SHA-256 mismatch rejects archive with checksum error and leaves no partial staged files", async () => {
   const workDir = makeTempDir("mirandro-stage-bad-sha-");
   try {
@@ -450,6 +464,29 @@ test("real engine-manifest.json has valid schema for all 4 targets", () => {
         `Expected ${file} in requiredFiles for ${targetName}`,
       );
     }
+  }
+});
+
+test("CI placeholder CLI stages all targets from a different working directory", () => {
+  const workDir = makeTempDir("mirandro-stage-ci-");
+  try {
+    const outDir = path.join("resources with spaces", "engine");
+    execFileSync(process.execPath, [
+      path.join(SCRIPTS_DIR, "stage-engine.mjs"),
+      "--placeholder",
+      "--target",
+      "all",
+      "--out-dir",
+      outDir,
+    ], { cwd: workDir });
+
+    const root = path.join(workDir, outDir);
+    for (const target of ["windows-x64", "macos-arm64", "macos-x86_64", "linux-x64"]) {
+      assert.deepEqual(fs.readdirSync(path.join(root, target)), [".placeholder"]);
+    }
+    assert.ok(fs.statSync(path.join(root, "THIRD_PARTY_LICENSES.txt")).isFile());
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
 });
 

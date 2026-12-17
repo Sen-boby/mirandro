@@ -33,6 +33,7 @@ pub enum FileTransferAction {
 pub struct FileActionResult {
     pub action: FileTransferAction,
     pub success: bool,
+    pub bytes: Option<u64>,
     pub source_path: String,
     pub destination: Option<String>,
     pub message: String,
@@ -93,6 +94,18 @@ pub fn resolve_default_screenshots_dir(app: &AppHandle) -> PathBuf {
         .or_else(|_| app.path().home_dir())
         .unwrap_or_else(|_| std::env::temp_dir());
     base.join("Mirandro")
+}
+
+fn screenshot_dir(custom: Option<PathBuf>, default: PathBuf) -> Result<PathBuf, String> {
+    match custom {
+        Some(path) if path.is_absolute() && path.is_dir() => Ok(path),
+        Some(_) => Err("Choose an existing save folder.".into()),
+        None => Ok(default),
+    }
+}
+
+fn file_size(path: &Path) -> Option<u64> {
+    path.metadata().ok().filter(|m| m.is_file()).map(|m| m.len())
 }
 
 /// Validate and resolve a local path to reveal in the native OS file manager.
@@ -436,12 +449,14 @@ pub async fn install_apk(
             return Ok(FileActionResult {
                 action: FileTransferAction::InstallApk,
                 success: false,
+                bytes: None,
                 source_path: clean_path.clone(),
                 destination: None,
                 message: format!("APK file was not found: {}", basename_any(&clean_path)),
             });
         }
 
+        let bytes = file_size(file_path);
         let apk_name = basename_any(&clean_path).to_string();
         let output = engine_state.run_adb(
             &[
@@ -458,6 +473,7 @@ pub async fn install_apk(
         Ok(FileActionResult {
             action: FileTransferAction::InstallApk,
             success,
+            bytes,
             source_path: clean_path,
             destination: None,
             message,
@@ -485,12 +501,14 @@ pub async fn push_file(
             return Ok(FileActionResult {
                 action: FileTransferAction::PushFile,
                 success: false,
+                bytes: None,
                 source_path: clean_path.clone(),
                 destination: Some(remote_dir),
                 message: format!("File was not found: {}", basename_any(&clean_path)),
             });
         }
 
+        let bytes = file_size(local_path);
         let file_name = basename_any(&clean_path).to_string();
         let output = engine_state.run_adb(
             &[
@@ -509,6 +527,7 @@ pub async fn push_file(
             Ok(FileActionResult {
                 action: FileTransferAction::PushFile,
                 success: true,
+                bytes,
                 source_path: clean_path,
                 destination: Some(remote_dir),
                 message,
@@ -522,6 +541,7 @@ pub async fn push_file(
             Ok(FileActionResult {
                 action: FileTransferAction::PushFile,
                 success: false,
+                bytes,
                 source_path: clean_path,
                 destination: Some(remote_dir),
                 message,
@@ -533,10 +553,34 @@ pub async fn push_file(
 }
 
 #[tauri::command]
+pub async fn pick_save_folder(window: tauri::Window) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Save Folder")
+        .pick_folder()
+        .await
+        .map(|folder| folder.path().to_owned())
+}
+
+#[tauri::command]
+pub async fn pick_transfer_files(window: tauri::Window) -> Vec<PathBuf> {
+    rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Send files or install APKs")
+        .pick_files()
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .map(|file| file.path().to_owned())
+        .collect()
+}
+
+#[tauri::command]
 pub async fn take_screenshot(
     app: AppHandle,
     engine: State<'_, EngineState>,
     serial: String,
+    save_dir: Option<PathBuf>,
 ) -> Result<ScreenshotResult, String> {
     let clean_serial = validate_serial(&serial)?;
     let engine_state = engine.inner().clone();
@@ -546,7 +590,7 @@ pub async fn take_screenshot(
             engine_state.run_adb_binary(args, ADB_SCREENSHOT_TIMEOUT, MAX_SCREENSHOT_BYTES)
         })?;
 
-        let dir = resolve_default_screenshots_dir(&app);
+        let dir = screenshot_dir(save_dir, resolve_default_screenshots_dir(&app))?;
         std::fs::create_dir_all(&dir)
             .map_err(|err| format!("Failed to create screenshots folder: {err}"))?;
 
@@ -629,6 +673,25 @@ mod tests {
     use std::ffi::OsString;
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn screenshot_folder_defaults_and_validates_explicit_selection() {
+        let folder = std::env::current_dir().unwrap();
+        let default = folder.join("Pictures");
+        assert_eq!(super::screenshot_dir(None, default.clone()), Ok(default.clone()));
+        assert_eq!(
+            super::screenshot_dir(Some(folder.clone()), default.clone()),
+            Ok(folder)
+        );
+        assert!(super::screenshot_dir(Some(PathBuf::from(".")), default).is_err());
+    }
+
+    #[test]
+    fn transfer_size_only_reports_regular_files() {
+        let file = std::env::current_exe().unwrap();
+        assert!(super::file_size(&file).is_some_and(|bytes| bytes > 0));
+        assert_eq!(super::file_size(file.parent().unwrap()), None);
+    }
 
     #[test]
     fn routes_apk_vs_generic_files_across_platforms() {

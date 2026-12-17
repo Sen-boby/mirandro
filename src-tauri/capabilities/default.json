@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Default desktop capabilities for Mirandro main window",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "core:window:allow-set-theme"]
 }

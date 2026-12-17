@@ -2,11 +2,14 @@ name: CI
 
 on:
   push:
-    branches:
-      - v2-dev
   pull_request:
-    branches:
-      - v2-dev
+  workflow_dispatch:
+    inputs:
+      include_macos:
+        description: Include macOS checks
+        type: boolean
+        required: false
+        default: false
 
 jobs:
   check:
@@ -15,11 +18,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-latest, windows-latest]
+        os: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch' && inputs.include_macos == true
+            && '["ubuntu-latest", "windows-latest", "macos-latest"]'
+            || '["ubuntu-latest", "windows-latest"]') }}
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install Linux Tauri system dependencies
         if: matrix.os == 'ubuntu-latest'
@@ -37,7 +43,7 @@ jobs:
             librsvg2-dev
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm

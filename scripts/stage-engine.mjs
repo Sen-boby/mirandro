@@ -95,6 +95,23 @@ export function computeSha256(filePath) {
   return hash.digest("hex");
 }
 
+export function expandZipWithPowerShell(archivePath, extractDir) {
+  // PowerShell parses everything after -Command as code. Keep paths out of it.
+  execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      "Expand-Archive -LiteralPath $env:MIRANDRO_ZIP -DestinationPath $env:MIRANDRO_DEST -Force -ErrorAction Stop",
+    ],
+    {
+      windowsHide: true,
+      env: { ...process.env, MIRANDRO_ZIP: archivePath, MIRANDRO_DEST: extractDir },
+    },
+  );
+}
+
 function extractArchive(archivePath, archiveType, extractDir) {
   fs.mkdirSync(extractDir, { recursive: true });
   if (archiveType === "tar.gz") {
@@ -106,17 +123,7 @@ function extractArchive(archivePath, archiveType, extractDir) {
       try {
         execFileSync("tar", ["-xf", archivePath, "-C", extractDir]);
       } catch {
-        execFileSync("powershell.exe", [
-          "-NoProfile",
-          "-NonInteractive",
-          "-Command",
-          "Expand-Archive",
-          "-LiteralPath",
-          archivePath,
-          "-DestinationPath",
-          extractDir,
-          "-Force",
-        ]);
+        expandZipWithPowerShell(archivePath, extractDir);
       }
       return;
     }

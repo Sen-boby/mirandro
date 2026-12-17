@@ -1,5 +1,8 @@
 <script lang="ts">
   const paths = {
+    search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
+    upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
+    apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
     refresh: 'M20 10a8 8 0 1 0-2 7M20 4v6h-6',
     sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0',
     moon: 'M21 14A9 9 0 0 1 10 3a9 9 0 1 0 11 11Z',

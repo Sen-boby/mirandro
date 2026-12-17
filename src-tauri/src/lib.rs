@@ -53,6 +53,8 @@ pub fn run() {
             telemetry::set_telemetry_target,
             apps::list_installed_apps,
             apps::launch_app_virtual_display,
+            files::pick_save_folder,
+            files::pick_transfer_files,
             files::install_apk,
             files::push_file,
             files::take_screenshot,

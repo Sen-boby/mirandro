@@ -13,7 +13,7 @@
     { id: 'control', label: 'Mirror' },
     { id: 'apps', label: 'Apps' },
     { id: 'files', label: 'Files' },
-    { id: 'advanced', label: 'Settings' },
+    { id: 'settings', label: 'Settings' },
   ];
 
   function handleKeydown(event: KeyboardEvent, index: number) {
@@ -57,7 +57,7 @@
         class="ui-segment-btn h-full flex-1 px-3 py-0 text-[12.5px]"
       >
         <span>{tab.label}</span>
-        {#if tab.id === 'advanced' && missingDeps}
+        {#if tab.id === 'settings' && missingDeps}
           <span
             class="h-1.5 w-1.5 shrink-0 rounded-full bg-warn"
             title="Missing external dependencies"

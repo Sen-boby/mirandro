@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { getCurrentWebview } from '@tauri-apps/api/webview';
@@ -12,27 +13,45 @@
   interface Props {
     selectedDevice: AdbDevice | null;
     adbFound: boolean;
-    defaultScreenshotsDir: string | null;
-    openingFolder: boolean;
-    onOpenFolder: (path: string) => void;
+    active: boolean;
   }
 
   interface TransferEntry {
     id: number;
-    path: string;
+    bytes: number | null;
     name: string;
     action: FileTransferAction;
     status: 'queued' | 'running' | 'success' | 'error';
     message: string;
   }
 
-  let {
-    selectedDevice,
-    adbFound,
-    defaultScreenshotsDir,
-    openingFolder,
-    onOpenFolder,
-  }: Props = $props();
+  let { selectedDevice, adbFound, active }: Props = $props();
+  let picking = $state(false);
+  let completed = $state(0);
+  let total = $state(0);
+
+  function fileSize(bytes: number) {
+    const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    let index = 0;
+    while (bytes >= 1024 && index < units.length - 1) {
+      bytes /= 1024;
+      index++;
+    }
+    return bytes.toFixed(index ? 1 : 0) + ' ' + units[index];
+  }
+
+  async function chooseFiles() {
+    const serial = readySerial;
+    picking = true;
+    try {
+      const paths = await invoke<string[]>('pick_transfer_files');
+      if (active && serial === readySerial) await processDroppedPaths(paths);
+    } catch {
+      dropError = 'Could not open the file picker.';
+    } finally {
+      picking = false;
+    }
+  }
 
   const DEFAULT_DEST_DIR = '/sdcard/Download/';
 
@@ -71,62 +90,54 @@
   }
 
   async function processDroppedPaths(paths: string[]) {
-    if (paths.length === 0) {
+    if (transferBusy || paths.length === 0) {
       return;
     }
 
     const serial = readySerial;
     if (!serial || !adbFound) {
-      dropError = 'Connect and select a ready ADB device before dropping files.';
+      dropError = 'Connect a phone to transfer files';
       return;
     }
 
     dropError = null;
     const targetDir = destDir.trim() || DEFAULT_DEST_DIR;
-    const batch: TransferEntry[] = paths.map((path) => {
-      const action = classifyFile(path);
-      return {
-        id: nextTransferId++,
-        path,
-        name: basename(path),
-        action,
-        status: 'queued',
-        message:
-          action === 'install_apk'
-            ? 'Queued for APK install...'
-            : `Queued for push to ${targetDir}`,
-      };
-    });
+    const batch: TransferEntry[] = paths.map((path) => ({
+      id: nextTransferId++,
+      bytes: null,
+      name: basename(path),
+      action: classifyFile(path),
+      status: 'queued',
+      message: '',
+    }));
 
-    transfers = [...batch, ...transfers].slice(0, 20);
+    total = batch.length;
+    completed = 0;
+    // Keep the full active batch visible, even for drops larger than the history limit.
+    transfers = [...batch, ...transfers.slice(0, Math.max(0, 20 - batch.length))];
     transferBusy = true;
 
     try {
-      for (const item of batch) {
-        updateTransfer(item.id, {
-          status: 'running',
-          message:
-            item.action === 'install_apk'
-              ? `Installing ${item.name}...`
-              : `Pushing ${item.name} to ${targetDir}...`,
-        });
+      for (const [index, item] of batch.entries()) {
+        updateTransfer(item.id, { status: 'running' });
 
         try {
           const result =
             item.action === 'install_apk'
               ? await invoke<FileActionResult>('install_apk', {
                   serial,
-                  path: item.path,
+                  path: paths[index],
                 })
               : await invoke<FileActionResult>('push_file', {
                   serial,
-                  path: item.path,
+                  path: paths[index],
                   destDir: targetDir,
                 });
 
           updateTransfer(item.id, {
             status: result.success ? 'success' : 'error',
-            message: result.message,
+            bytes: result.bytes,
+            message: result.success ? '' : result.message,
           });
         } catch (err) {
           updateTransfer(item.id, {
@@ -134,6 +145,7 @@
             message: formatError(err),
           });
         }
+        completed++;
       }
     } finally {
       transferBusy = false;
@@ -153,6 +165,7 @@
     void (async () => {
       try {
         const stop = await getCurrentWebview().onDragDropEvent((event) => {
+          if (disposed || !active || picking || transferBusy || !canTransfer) return;
           if (event.payload.type === 'enter' || event.payload.type === 'over') {
             isDragOver = true;
           } else if (event.payload.type === 'leave') {
@@ -178,253 +191,69 @@
       unlisten?.();
     };
   });
+  $effect(() => {
+    if (!active || !canTransfer) isDragOver = false;
+  });
 </script>
 
-<div
-  id="panel-files"
-  role="tabpanel"
-  aria-labelledby="tab-files"
-  class="flex flex-col gap-3"
->
-  <!-- Drag-and-Drop APK Install & File Push Card -->
-  <section class="ui-card flex flex-col gap-3.5 p-4" aria-labelledby="files-drop-heading">
-    <div class="flex flex-wrap items-center justify-between gap-2">
-      <div class="flex items-center gap-2">
-        <h2 id="files-drop-heading" class="text-[14px] font-semibold text-ink-primary">
-          APK Sideload &amp; File Push
-        </h2>
-        {#if transferBusy}
-          <span
-            class="inline-flex items-center gap-1.5 rounded-xs border border-live-border bg-live-bg px-2 py-0.5 text-[11px] font-medium text-live"
-            role="status"
-          >
-            <span class="h-1.5 w-1.5 rounded-full bg-live" aria-hidden="true"></span>
-            Transferring...
-          </span>
-        {/if}
-      </div>
-
-      {#if readySerial}
-        <span class="font-mono text-[12px] font-medium text-ink-muted tabular-nums">
-          {selectedDevice?.model ?? readySerial}
-        </span>
-      {/if}
-    </div>
-
-    <!-- Native Drag-and-Drop Zone -->
-    <div
-      class="flex flex-col items-center justify-center gap-2 rounded-md border-[1.5px] border-dashed px-5 py-7 text-center transition-colors duration-[150ms] {isDragOver
-        ? 'border-line-selected bg-selected text-ink-primary'
-        : canTransfer
-          ? 'border-line-strong bg-window text-ink-primary'
-          : 'border-line-subtle bg-window text-ink-secondary'}"
-      aria-label="Drag and drop files here to install APKs or push files to Android"
-    >
-      <svg
-        class="h-6 w-6 {isDragOver ? 'text-accent-text' : 'text-ink-secondary'}"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="1.75"
-        aria-hidden="true"
-      >
-        <path
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          d="M12 16V4m0 0-4 4m4-4 4 4M4 17v1a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-1"
-        />
-      </svg>
-
-      {#if isDragOver}
-        <p class="text-[13px] font-medium text-ink-primary">
-          Release to route files to {selectedDevice?.model ?? readySerial ?? 'device'}
-        </p>
-      {:else if canTransfer}
-        <p class="text-[13px] font-medium text-ink-primary">
-          Drag and drop files anywhere onto this window
-        </p>
-        <p class="text-[11.5px] text-ink-secondary">
-          <code
-            class="rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] font-medium text-live"
-          >
-            .apk
-          </code>
-          files install automatically via
-          <code class="font-mono text-ink-primary">adb install -r</code>; other files push to
-          <code class="font-mono text-ink-primary">{destDir.trim() || DEFAULT_DEST_DIR}</code>.
-        </p>
-      {:else}
-        <p class="text-[13px] font-medium text-ink-secondary">
-          Connect a phone to transfer files
-        </p>
-      {/if}
-    </div>
-
-    <!-- Remote Destination Directory Input -->
-    <div class="flex flex-wrap items-end gap-2">
-      <div class="flex min-w-[220px] flex-1 flex-col gap-1">
-        <label for="push-dest-input" class="text-[11.5px] font-medium text-ink-secondary">
-          Push destination
-        </label>
-        <input
-          id="push-dest-input"
-          type="text"
-          value={destDir}
-          oninput={(e) => {
-            destDir = (e.currentTarget as HTMLInputElement).value;
-          }}
-          disabled={transferBusy}
-          placeholder={DEFAULT_DEST_DIR}
-          autocomplete="off"
-          spellcheck="false"
-          class="ui-input h-[32px] w-full px-2.5 font-mono"
-        />
-      </div>
-
-      {#if destDir.trim() !== DEFAULT_DEST_DIR}
-        <button
-          type="button"
-          onclick={() => {
-            destDir = DEFAULT_DEST_DIR;
-          }}
-          disabled={transferBusy}
-          class="ui-btn-secondary h-[32px]"
-        >
-          Reset
+<div id="panel-files" role="tabpanel" aria-labelledby="tab-files" hidden={!active}>
+  {#if !canTransfer}
+    <div class="ui-card empty-state" role="status"><Icon name="upload" />Connect a phone to transfer files</div>
+  {:else}
+    <div class="secondary-grid">
+      <section class="ui-card bento">
+        <h2>Send files</h2>
+        <button class="dropzone flex flex-col items-center gap-2 rounded-md bg-tray py-7 enabled:hover:bg-card-hover"
+          class:dragging={isDragOver} disabled={transferBusy || picking} onclick={chooseFiles}>
+          <Icon name="upload" />
+          <strong>{transferBusy ? 'Transferring…' : isDragOver ? 'Drop to send' : 'Drop files or choose files'}</strong>
+          <span class="text-xs text-ink-muted">APKs install automatically</span>
         </button>
-      {/if}
-    </div>
-
-    {#if dropError}
-      <div
-        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
-        role="alert"
-      >
-        {dropError}
-      </div>
-    {/if}
-
-    <!-- Transfer Activity Log -->
-    {#if transfers.length > 0}
-      <div class="flex flex-col gap-2 border-t border-line-subtle pt-3">
-        <div class="flex items-center justify-between gap-2">
-          <span class="text-[12px] font-semibold text-ink-secondary">Recent Transfers</span>
-          <button
-            type="button"
-            onclick={() => {
-              transfers = [];
-            }}
-            disabled={transferBusy}
-            class="text-[11.5px] font-medium text-ink-secondary transition-colors duration-[150ms] hover:text-ink-primary disabled:opacity-45"
-          >
-            Clear log
-          </button>
+        <label class="text-xs text-ink-muted" for="destination">Phone folder</label>
+        <div class="flex gap-2">
+          <input id="destination" class="ui-input h-8 min-w-0 flex-1 px-3" bind:value={destDir}
+            disabled={transferBusy} placeholder={DEFAULT_DEST_DIR} autocomplete="off" spellcheck="false" />
+          {#if destDir !== DEFAULT_DEST_DIR}
+            <button class="pill" disabled={transferBusy} onclick={() => destDir = DEFAULT_DEST_DIR}>Reset</button>
+          {/if}
         </div>
-
-        <div
-          class="flex max-h-[190px] flex-col gap-1.5 overflow-y-auto pr-1"
-          role="log"
-          aria-live="polite"
-          aria-label="File transfer results"
-        >
-          {#each transfers as entry (entry.id)}
-            <div
-              class="flex items-center justify-between gap-3 rounded-md border px-3 py-2 text-[12px] {entry.status ===
-              'success'
-                ? 'border-live-border bg-live-bg'
-                : entry.status === 'error'
-                  ? 'border-danger-border bg-danger-bg'
-                  : 'border-line-subtle bg-window'}"
-            >
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-2">
-                  <span
-                    class="rounded-xs border px-1.5 py-0.5 font-mono text-[10.5px] font-medium {entry.action ===
-                    'install_apk'
-                      ? 'border-live-border bg-card text-live'
-                      : 'border-line-subtle bg-card text-ink-secondary'}"
-                  >
-                    {entry.action === 'install_apk' ? 'APK' : 'PUSH'}
-                  </span>
-                  <span class="truncate font-mono text-[12px] font-medium text-ink-primary">
-                    {entry.name}
+        {#if dropError}<p role="alert">{dropError}</p>{/if}
+      </section>
+      <section class="ui-card bento tabular-nums">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2>Recent transfers</h2>
+          {#if transfers.length}
+            <span role="status">{completed} / {total} processed</span>
+            {#if !transferBusy}
+              <button class="pill" onclick={() => transfers = []}>Clear</button>
+            {/if}
+          {/if}
+        </div>
+        {#if transferBusy}
+          <progress class="w-full" aria-label="Files processed" value={completed} max={total}></progress>
+        {/if}
+        {#if !transfers.length}
+          <p class="text-ink-muted">No transfers yet</p>
+        {:else}
+          <ul class="flex flex-col gap-3" aria-label="Transfer results">
+            {#each transfers as item (item.id)}
+              <li>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="truncate" title={item.name}>{item.name}</span>
+                  <span class="shrink-0 text-xs" class:text-live={item.status === 'success'}
+                    class:text-danger={item.status === 'error'}>
+                    {item.status === 'success' ? (item.action === 'install_apk' ? 'Installed' : 'Sent')
+                      : item.status === 'error' ? 'Failed' : item.status === 'queued' ? 'Queued'
+                      : item.action === 'install_apk' ? 'Installing…' : 'Sending…'}
                   </span>
                 </div>
-                <p
-                  class="mt-0.5 break-words text-[11.5px] {entry.status === 'error'
-                    ? 'text-danger'
-                    : entry.status === 'success'
-                      ? 'text-live'
-                      : 'text-ink-secondary'}"
-                >
-                  {entry.message}
-                </p>
-              </div>
-
-              <span
-                class="shrink-0 text-[11.5px] font-semibold {entry.status === 'success'
-                  ? 'text-live'
-                  : entry.status === 'error'
-                    ? 'text-danger'
-                    : 'text-warn'}"
-              >
-                {#if entry.status === 'running'}
-                  Working...
-                {:else if entry.status === 'queued'}
-                  Queued
-                {:else if entry.status === 'success'}
-                  Done
-                {:else}
-                  Failed
-                {/if}
-              </span>
-            </div>
-          {/each}
-        </div>
-      </div>
-    {/if}
-  </section>
-
-  <div
-    class="ui-card flex flex-wrap items-center justify-between gap-2.5 p-4"
-  >
-    <div class="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
-      <span class="shrink-0 text-[11.5px] font-medium text-ink-secondary">
-        Screenshots folder
-      </span>
-      <code
-        class="truncate rounded-xs border border-line-subtle bg-tray px-2 py-0.5 font-mono text-[11.5px] text-ink-primary"
-        title={defaultScreenshotsDir ?? undefined}
-      >
-        {defaultScreenshotsDir ?? 'Pictures/Mirandro'}
-      </code>
+                {#if item.bytes !== null}<span class="text-xs text-ink-muted">{fileSize(item.bytes)}</span>{/if}
+                {#if item.message}<p role="alert">{item.message}</p>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     </div>
-
-    <button
-      type="button"
-      onclick={() => {
-        if (defaultScreenshotsDir) {
-          onOpenFolder(defaultScreenshotsDir);
-        }
-      }}
-      disabled={!defaultScreenshotsDir || openingFolder}
-      class="ui-btn-secondary shrink-0"
-    >
-      <svg
-        class="h-3.5 w-3.5"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        aria-hidden="true"
-      >
-        <path
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-        />
-      </svg>
-      <span>Open Folder</span>
-    </button>
-  </div>
+  {/if}
 </div>

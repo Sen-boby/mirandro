@@ -8,7 +8,7 @@
   import ControlTab from './lib/components/ControlTab.svelte';
   import AppsTab from './lib/components/AppsTab.svelte';
   import FilesTab from './lib/components/FilesTab.svelte';
-  import AdvancedTab from './lib/components/AdvancedTab.svelte';
+  import SettingsTab from './lib/components/SettingsTab.svelte';
   import {
     applyResolvedTheme,
     getSystemPrefersDark,
@@ -564,14 +564,11 @@
           : result.status === 'refused' || result.status === 'timeout'
             ? 'warning'
             : 'error',
-        text: result.message,
-        meta:
-          result.latency_ms !== null
-            ? `${result.host}:${result.port} · ${result.latency_ms} ms`
-            : `${result.host}:${result.port}`,
+        text: result.reachable ? 'Phone reachable' : 'Phone unreachable',
+        meta: result.latency_ms !== null ? `${result.latency_ms} ms` : undefined,
       };
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -606,16 +603,16 @@
           : result.probe?.status === 'refused' || result.probe?.status === 'timeout'
             ? 'warning'
             : 'error',
-        text: result.message,
-        meta: [result.target, latency].filter(Boolean).join(' · ') || undefined,
+        text: result.success ? 'Wi-Fi connected' : 'Could not connect. Check the IP and port.',
+        meta: latency,
       };
 
       if (result.success) {
         saveLastWifiHost(host);
         await refreshDevices(result.target);
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -626,7 +623,7 @@
     if (!usb) {
       wifiNotice = {
         tone: 'warning',
-        text: 'Connect an authorized USB device first to enable ADB over TCP/IP.',
+        text: 'Connect a phone by USB first.',
       };
       return;
     }
@@ -656,26 +653,23 @@
           wifiHost = detectedIp;
           wifiNotice = {
             tone: 'success',
-            text: `TCP/IP enabled on ${detectedIp}:${parsedWifiPort}. Unplug USB and click Connect Wi-Fi.`,
-            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+            text: 'Wi-Fi enabled. Unplug USB and select Connect Wi-Fi.',
           };
         } else {
           wifiNotice = {
             tone: 'success',
-            text: `${result.message} Connect phone to Wi-Fi, enter its IP, and click Connect Wi-Fi.`,
-            meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+            text: 'Wi-Fi enabled. Check the phone IP before connecting.',
           };
         }
         await refreshDevices();
       } else {
         wifiNotice = {
           tone: 'error',
-          text: result.message,
-          meta: `${usb.model ?? usb.serial} · port ${parsedWifiPort}`,
+          text: 'Could not enable Wi-Fi.',
         };
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -686,7 +680,7 @@
     if (!usb) {
       wifiNotice = {
         tone: 'warning',
-        text: 'Connect an authorized USB device first to detect its Wi-Fi IP.',
+        text: 'Connect a phone by USB first.',
       };
       return;
     }
@@ -701,8 +695,7 @@
         wifiHost = detectedIp;
         wifiNotice = {
           tone: 'success',
-          text: `Detected Wi-Fi IP ${detectedIp}`,
-          meta: usb.model ?? usb.serial,
+          text: 'Phone IP detected.',
         };
       } else {
         wifiNotice = {
@@ -710,8 +703,8 @@
           text: 'Could not detect a Wi-Fi IP on the USB device. Ensure Wi-Fi is connected on the phone.',
         };
       }
-    } catch (err) {
-      wifiNotice = { tone: 'error', text: formatError(err) };
+    } catch {
+      wifiNotice = { tone: 'error', text: 'Check the phone connection and try again.' };
     } finally {
       wifiBusy = null;
     }
@@ -748,6 +741,7 @@
     screenshotOpenError = null;
     try {
       const result = await invoke<ScreenshotResult>('take_screenshot', {
+        saveDir: customRecordDir || null,
         serial: selectedDevice.serial,
       });
       lastScreenshotPath = result.path;
@@ -1059,8 +1053,15 @@
     return () => clearInterval(timer);
   });
 
+  let canvas = $state<HTMLElement>();
+  $effect(() => {
+    // Files stays mounted to preserve transfers, so reset the shared scroll position here.
+    void activeTab;
+    if (canvas) canvas.scrollTop = 0;
+  });
+
   async function openWirelessSetup() {
-    activeTab = 'advanced';
+    activeTab = 'settings';
     await tick();
     document.getElementById('wifi-host-input')?.focus();
   }
@@ -1083,133 +1084,127 @@
 
   <TabNav {activeTab} {missingDeps} onSelectTab={(tab) => activeTab = tab} />
 
-  {#key activeTab}
-    <main>
-      {#if activeTab === 'control'}
-        <ControlTab
-          {locked}
-          {quality}
-          {customMaxSize}
-          {customBitRate}
-          {customMaxFps}
-          customValidationError={parsedCustomQuality.error}
-          {mirrorMode}
-          turnScreenOff={screenDimmed}
-          {stayAwake}
-          {audioEnabled}
-          {cameraAudio}
-          {cameraRotation}
-          {cameraFlip}
-          {orientationBusy}
-          {hasReadyDevice}
-          {deviceBrightness}
-          {brightnessPercent}
-          {brightnessLoading}
-          {brightnessUpdating}
-          {brightnessError}
-          {sessionBusy}
-          onSelectQuality={(preset) => {
-            quality = preset;
-          }}
-          onSelectMirrorMode={(mode) => {
-            mirrorMode = mode;
-          }}
-          onChangeCustomMaxSize={(val) => {
-            customMaxSize = val;
-          }}
-          onChangeCustomBitRate={(val) => {
-            customBitRate = val;
-          }}
-          onChangeCustomMaxFps={(val) => {
-            customMaxFps = val;
-          }}
-          onToggleTurnScreenOff={() => {
-            turnScreenOff = !turnScreenOff;
-            if (turnScreenOff && brightnessDebounceTimer !== null) {
-              clearBrightnessDebounce();
-              brightnessUpdating = false;
-              if (deviceBrightness) brightnessPercent = deviceBrightness.percent;
-            }
-          }}
-          onToggleStayAwake={() => {
-            stayAwake = !stayAwake;
-          }}
-          onToggleAudio={() => {
-            audioEnabled = !audioEnabled;
-          }}
-          onToggleCameraAudio={() => {
-            cameraAudio = !cameraAudio;
-          }}
-          onSelectCameraRotation={handleSelectCameraRotation}
-          onToggleCameraFlip={handleToggleCameraFlip}
-          onChangeBrightness={handleChangeBrightness}
-          onSetBrightnessAuto={handleSetBrightnessAuto}
-        />
-      {:else if activeTab === 'apps'}
-        <AppsTab
-          {refreshVersion}
-          {selectedDevice}
-          adbFound={adbAvailable}
-          scrcpyFound={scrcpyAvailable}
-          buildLaunchConfig={buildMirrorConfig}
-        />
-      {:else if activeTab === 'files'}
-        <FilesTab
-          {selectedDevice}
-          adbFound={adbAvailable}
-          {defaultScreenshotsDir}
-          {openingFolder}
-          onOpenFolder={(path) => handleRevealInFileManager(path, 'screenshot')}
-        />
-      {:else}
-        <AdvancedTab
-          {deps}
-          {depsLoading}
-          {depsError}
-          {missingDeps}
-          {engineStatus}
-          {recheckingEngine}
-          {engineError}
-          installHint={currentInstallHint}
-          {osName}
-          {themePreference}
-          {wifiHost}
-          {wifiPort}
-          {parsedWifiPort}
-          {wifiBusy}
-          {wifiNotice}
-          {readyUsbDevice}
-          {defaultRecordDir}
-          {customRecordDir}
-          {isSessionActive}
-          {openingFolder}
-          {recordOpenError}
-          onSetThemePreference={handleSetThemePreference}
-          onChangeWifiHost={(val) => {
-            wifiHost = val;
-          }}
-          onChangeWifiPort={(val) => {
-            wifiPort = val;
-          }}
-          onProbeTcp={handleProbeTcp}
-          onConnectWifi={handleConnectWifi}
-          onEnableTcpip={handleEnableTcpip}
-          onDetectWifiIp={handleDetectWifiIp}
-          onChangeCustomRecordDir={(val) => {
-            customRecordDir = val;
-            recordOpenError = null;
-          }}
-          onResetRecordDir={() => {
-            customRecordDir = '';
-            recordOpenError = null;
-          }}
-          onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
-          onSetEnginePreference={handleSetEnginePreference}
-          onRecheckEngine={handleRecheckEngine}
-        />
-      {/if}
-    </main>
-  {/key}
+  <main bind:this={canvas}>
+    <FilesTab active={activeTab === 'files'} {selectedDevice} adbFound={adbAvailable} />
+    {#if activeTab === 'control'}
+      <ControlTab
+        {locked}
+        {quality}
+        {customMaxSize}
+        {customBitRate}
+        {customMaxFps}
+        customValidationError={parsedCustomQuality.error}
+        {mirrorMode}
+        turnScreenOff={screenDimmed}
+        {stayAwake}
+        {audioEnabled}
+        {cameraAudio}
+        {cameraRotation}
+        {cameraFlip}
+        {orientationBusy}
+        {hasReadyDevice}
+        {deviceBrightness}
+        {brightnessPercent}
+        {brightnessLoading}
+        {brightnessUpdating}
+        {brightnessError}
+        {sessionBusy}
+        onSelectQuality={(preset) => {
+          quality = preset;
+        }}
+        onSelectMirrorMode={(mode) => {
+          mirrorMode = mode;
+        }}
+        onChangeCustomMaxSize={(val) => {
+          customMaxSize = val;
+        }}
+        onChangeCustomBitRate={(val) => {
+          customBitRate = val;
+        }}
+        onChangeCustomMaxFps={(val) => {
+          customMaxFps = val;
+        }}
+        onToggleTurnScreenOff={() => {
+          turnScreenOff = !turnScreenOff;
+          if (turnScreenOff && brightnessDebounceTimer !== null) {
+            clearBrightnessDebounce();
+            brightnessUpdating = false;
+            if (deviceBrightness) brightnessPercent = deviceBrightness.percent;
+          }
+        }}
+        onToggleStayAwake={() => {
+          stayAwake = !stayAwake;
+        }}
+        onToggleAudio={() => {
+          audioEnabled = !audioEnabled;
+        }}
+        onToggleCameraAudio={() => {
+          cameraAudio = !cameraAudio;
+        }}
+        onSelectCameraRotation={handleSelectCameraRotation}
+        onToggleCameraFlip={handleToggleCameraFlip}
+        onChangeBrightness={handleChangeBrightness}
+        onSetBrightnessAuto={handleSetBrightnessAuto}
+      />
+    {:else if activeTab === 'apps'}
+      <AppsTab
+        {refreshVersion}
+        {selectedDevice}
+        adbFound={adbAvailable}
+        scrcpyFound={scrcpyAvailable}
+        buildLaunchConfig={buildMirrorConfig}
+      />
+    {:else if activeTab === 'settings'}
+      <SettingsTab
+        {deps}
+        {depsLoading}
+        {depsError}
+        {missingDeps}
+        {engineStatus}
+        {recheckingEngine}
+        {engineError}
+        installHint={currentInstallHint}
+        {osName}
+        {themePreference}
+        {wifiHost}
+        {wifiPort}
+        {parsedWifiPort}
+        {wifiBusy}
+        {wifiNotice}
+        {readyUsbDevice}
+        {defaultScreenshotsDir}
+        {defaultRecordDir}
+        {customRecordDir}
+        isSessionActive={locked || screenshotBusy}
+        {openingFolder}
+        {recordOpenError}
+        onSetThemePreference={handleSetThemePreference}
+        onChangeWifiHost={(val) => {
+          wifiHost = val;
+          wifiNotice = null;
+        }}
+        onChangeWifiPort={(val) => {
+          wifiPort = val;
+          wifiNotice = null;
+        }}
+        onProbeTcp={handleProbeTcp}
+        onConnectWifi={handleConnectWifi}
+        onEnableTcpip={handleEnableTcpip}
+        onDetectWifiIp={handleDetectWifiIp}
+        onChangeCustomRecordDir={(val) => {
+          customRecordDir = val;
+          recordOpenError = null;
+        }}
+        onResetRecordDir={() => {
+          customRecordDir = '';
+          recordOpenError = null;
+        }}
+        onOpenRecordFolder={(path) => handleRevealInFileManager(path, 'recording')}
+        onSetEnginePreference={handleSetEnginePreference}
+        onRecheckEngine={handleRecheckEngine}
+      />
+    {/if}
+  </main>
 
   <footer class="ui-card">
     {#if sessionActionError || session.status === 'error'}

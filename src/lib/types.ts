@@ -125,7 +125,7 @@ export interface TelemetrySnapshot {
   error: string | null;
 }
 
-export type TabId = 'control' | 'apps' | 'files' | 'advanced';
+export type TabId = 'control' | 'apps' | 'files' | 'settings';
 
 export type ThemePreference = 'system' | 'day' | 'night';
 
@@ -147,6 +147,7 @@ export interface LaunchAppResult {
 export type FileTransferAction = 'install_apk' | 'push_file';
 
 export interface FileActionResult {
+  bytes: number | null;
   action: FileTransferAction;
   success: boolean;
   source_path: string;

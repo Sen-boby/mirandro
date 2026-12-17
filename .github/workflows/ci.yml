@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - v2-dev
+      - feat/ui-bento-overhaul
   pull_request:
     branches:
       - v2-dev

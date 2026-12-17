@@ -321,3 +321,18 @@ footer p, .capture { margin-bottom: 8px; overflow-wrap: anywhere; max-height: 60
     scroll-behavior: auto !important;
   }
 }
+
+.setup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 16px;
+  margin-bottom: 12px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.setup span { display: inline-flex; align-items: center; gap: 6px; }
+.setup svg { color: var(--text-muted); }
+main:has(.setup, [role='alert']) .mirror-grid { min-height: min(320px, 100%); }

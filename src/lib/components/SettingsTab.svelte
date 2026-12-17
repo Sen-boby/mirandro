@@ -43,6 +43,8 @@
     onResetRecordDir: () => void;
     onOpenRecordFolder: (path: string) => void;
     onSetEnginePreference: (preference: EnginePreference) => void;
+    resetting: boolean;
+    onResetConnection: () => void;
     onRecheckEngine: () => void;
   }
 
@@ -80,6 +82,8 @@
     onResetRecordDir,
     onOpenRecordFolder,
     onSetEnginePreference,
+    resetting,
+    onResetConnection,
     onRecheckEngine,
   }: Props = $props();
 
@@ -226,6 +230,9 @@
         <p role="alert">{combinedEngineError ?? engineStatus?.errorMessage}</p>
       {/if}
       {#if missingDeps}<code>{installHint}</code>{/if}
+      <button class="pill justify-self-start" disabled={resetting} onclick={onResetConnection}>
+        {resetting ? 'Resetting...' : 'Reset Connection'}
+      </button>
       <button class="pill justify-self-start" disabled={busy || !validTarget} onclick={onProbeTcp}>
         {wifiBusy === 'probe' ? 'Testing…' : 'Test Wi-Fi'}
       </button>

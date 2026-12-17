@@ -2,6 +2,8 @@
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+  import HelpDialog from './lib/components/HelpDialog.svelte';
+  import RecoveryBanner from './lib/components/RecoveryBanner.svelte';
   import TopBar from './lib/components/TopBar.svelte';
   import Icon from './lib/components/Icon.svelte';
   import TabNav from './lib/components/TabNav.svelte';
@@ -25,6 +27,10 @@
     DeviceBrightness,
     EnginePreference,
     EngineStatus,
+    FriendlyError,
+    RecoveryAction,
+    ResetResult,
+    SessionNotice,
     MirrorConfig,
     MirrorMode,
     QualityPreset,
@@ -146,6 +152,7 @@
   // Session state
   let session = $state<SessionSnapshot>({
     status: 'idle',
+    friendly_error: null,
     target: null,
     preset: null,
     pid: null,
@@ -156,6 +163,27 @@
   });
   let sessionBusy = $state(false);
   let sessionActionError = $state<string | null>(null);
+
+  let friendlyError = $state<FriendlyError | null>(null);
+  let notice = $state<SessionNotice | null>(null);
+  let help = $state<'setup_guide' | 'how_to_fix' | null>(null);
+  let resetting = $state(false);
+  let showSetup = $derived(session.status !== 'live' && !devices.some(d => d.state === 'device'));
+
+  function applySession(snapshot: SessionSnapshot) {
+    session = snapshot;
+    friendlyError = snapshot.friendly_error;
+    sessionActionError = null;
+    if (snapshot.status !== 'live' && snapshot.status !== 'connecting') notice = null;
+  }
+
+  function showActionError(err: unknown) {
+    if (err && typeof err === 'object' && 'primary_action' in err && 'message' in err) {
+      friendlyError = err as FriendlyError;
+    } else {
+      sessionActionError = formatError(err);
+    }
+  }
 
   // Live telemetry state
   let telemetry = $state<TelemetrySnapshot>({
@@ -284,7 +312,7 @@
   let canStartMirror = $derived(
     depsReady &&
       !isSessionActive &&
-      !sessionBusy &&
+      !sessionBusy && !resetting &&
       parsedCustomQuality.error === null &&
       ((selectedDevice !== null && selectedDevice.state === 'device') ||
         (selectedDevice === null && hasDirectWifiTarget))
@@ -513,29 +541,65 @@
     }
   }
 
+  function applyDevices(list: AdbDevice[], preferredSerial?: string | null) {
+    devices = list;
+    refreshVersion += 1;
+
+    if (isSessionActive && session.target) {
+      selectedSerial = list.find((d) => d.serial === session.target)?.serial ?? null;
+    } else if (preferredSerial && list.some((d) => d.serial === preferredSerial)) {
+      selectedSerial = preferredSerial;
+    } else if (selectedSerial && list.some((d) => d.serial === selectedSerial && d.state === 'device')) {
+      // Keep the current phone while it is ready.
+    } else {
+      const firstReady = list.find((d) => d.state === 'device');
+      selectedSerial = firstReady?.serial ?? list[0]?.serial ?? null;
+    }
+    if (list.some(d => d.state === 'device') &&
+        (friendlyError?.code === 'no_device' || friendlyError?.code === 'unauthorized')) {
+      friendlyError = null;
+    }
+  }
+
+  let scanId = 0;
   async function refreshDevices(preferredSerial?: string | null) {
+    if (resetting) return;
+    const id = ++scanId;
     devicesLoading = true;
     devicesError = null;
     try {
       const list = await invoke<AdbDevice[]>('list_devices');
-      devices = list;
-      refreshVersion += 1;
-
-      if (isSessionActive && session.target) {
-        selectedSerial = list.find((d) => d.serial === session.target)?.serial ?? null;
-      } else if (preferredSerial && list.some((d) => d.serial === preferredSerial)) {
-        selectedSerial = preferredSerial;
-      } else if (selectedSerial && list.some((d) => d.serial === selectedSerial)) {
-        // Keep current selection when still present.
-      } else {
-        const firstReady = list.find((d) => d.state === 'device');
-        selectedSerial = firstReady?.serial ?? list[0]?.serial ?? null;
-      }
+      if (id === scanId) applyDevices(list, preferredSerial);
     } catch (err) {
-      devicesError = formatError(err);
+      if (id === scanId) devicesError = formatError(err);
     } finally {
-      devicesLoading = false;
+      if (id === scanId) devicesLoading = false;
     }
+  }
+
+  async function resetConnection() {
+    if (resetting) return;
+    resetting = true;
+    ++scanId;
+    devicesLoading = false;
+    devicesError = null;
+    sessionActionError = null;
+    try {
+      const result = await invoke<ResetResult>('reset_adb_connection');
+      applyDevices(result.devices);
+      friendlyError = result.error;
+      if (!result.success && !result.error) sessionActionError = 'Could not reset the connection.';
+    } catch (err) {
+      showActionError(err);
+    } finally {
+      resetting = false;
+    }
+  }
+
+  function recover(action: RecoveryAction) {
+    if (action === 'retry') void refreshDevices();
+    else if (action === 'reset_connection') void resetConnection();
+    else help = action;
   }
 
   async function handleProbeTcp() {
@@ -800,9 +864,9 @@
     sessionBusy = true;
     try {
       const snapshot = await invoke<SessionSnapshot>('start_mirror', { config });
-      session = snapshot;
+      applySession(snapshot);
     } catch (err) {
-      sessionActionError = formatError(err);
+      showActionError(err);
     } finally {
       sessionBusy = false;
     }
@@ -813,9 +877,9 @@
     sessionBusy = true;
     try {
       const snapshot = await invoke<SessionSnapshot>('stop_mirror');
-      session = snapshot;
+      applySession(snapshot);
     } catch (err) {
-      sessionActionError = formatError(err);
+      showActionError(err);
     } finally {
       sessionBusy = false;
     }
@@ -836,9 +900,9 @@
       await invoke<SessionSnapshot>('stop_mirror');
       const config = buildMirrorConfig();
       const snapshot = await invoke<SessionSnapshot>('start_mirror', { config });
-      session = snapshot;
+      applySession(snapshot);
     } catch (err) {
-      sessionActionError = formatError(err);
+      showActionError(err);
     } finally {
       sessionBusy = false;
       orientationBusy = false;
@@ -956,6 +1020,7 @@
   }
 
   onMount(() => {
+    let unlistenNotice: UnlistenFn | null = null;
     let unlistenSession: UnlistenFn | null = null;
     let unlistenTelemetry: UnlistenFn | null = null;
     let disposed = false;
@@ -974,11 +1039,17 @@
       mediaQuery.addEventListener('change', handleColorSchemeChange);
     }
 
+    void listen<SessionNotice>('mirandro://session-notice', (event) => {
+      notice = event.payload;
+    }).then(stop => {
+      if (disposed) stop();
+      else unlistenNotice = stop;
+    }).catch(() => { /* Preview outside Tauri. */ });
+
     void (async () => {
       try {
         const stopSession = await listen<SessionSnapshot>(SESSION_EVENT, (event) => {
-          session = event.payload;
-          sessionActionError = null;
+          applySession(event.payload);
         });
         if (disposed) {
           stopSession();
@@ -1003,7 +1074,7 @@
       }
 
       try {
-        session = await invoke<SessionSnapshot>('get_session_status');
+        applySession(await invoke<SessionSnapshot>('get_session_status'));
       } catch {
         // Handled by dependency error state if backend is unavailable.
       }
@@ -1033,6 +1104,7 @@
       disposed = true;
       clearBrightnessDebounce();
       mediaQuery?.removeEventListener('change', handleColorSchemeChange);
+      unlistenNotice?.();
       unlistenSession?.();
       unlistenTelemetry?.();
     };
@@ -1055,6 +1127,8 @@
   $effect(() => {
     // Files stays mounted to preserve transfers, so reset the shared scroll position here.
     void activeTab;
+    void friendlyError;
+    void notice;
     if (canvas) canvas.scrollTop = 0;
   });
 
@@ -1069,7 +1143,7 @@
   <TopBar
     {devices}
     {selectedDevice}
-    {devicesLoading}
+    devicesLoading={devicesLoading || resetting}
     {locked}
     liveTarget={session.status === 'live' ? session.target : null}
     {telemetry}
@@ -1083,8 +1157,28 @@
   <TabNav {activeTab} {missingDeps} onSelectTab={(tab) => activeTab = tab} />
 
   <main bind:this={canvas}>
+    {#if friendlyError}
+      {#key friendlyError}
+        <RecoveryBanner error={friendlyError} {resetting} scanning={devicesLoading}
+          onAction={recover} buildConfig={buildMirrorConfig} />
+      {/key}
+    {/if}
+    {#if notice}
+      <div class="ui-card mb-3 flex items-center justify-between gap-3 p-3">
+        <span role="status">{notice}</span>
+        <button class="pill" onclick={() => notice = null}>Dismiss</button>
+      </div>
+    {/if}
     <FilesTab active={activeTab === 'files'} {selectedDevice} adbFound={adbAvailable} />
     {#if activeTab === 'control'}
+      {#if showSetup}
+        <section class="ui-card setup" aria-label="Connect a phone">
+          <span><Icon name="cable" />1. Plug USB data cable</span>
+          <span><Icon name="debug" />2. Turn on USB Debugging</span>
+          <span><Icon name="check" />3. Tap Allow on phone</span>
+          <button class="pill" onclick={() => help = 'setup_guide'}>Still not detected on Windows?</button>
+        </section>
+      {/if}
       <ControlTab
         {locked}
         {quality}
@@ -1154,6 +1248,8 @@
       />
     {:else if activeTab === 'settings'}
       <SettingsTab
+        {resetting}
+        onResetConnection={resetConnection}
         {deps}
         {depsLoading}
         {depsError}
@@ -1205,7 +1301,7 @@
   </main>
 
   <footer class="ui-card">
-    {#if sessionActionError || session.status === 'error'}
+    {#if sessionActionError || (session.status === 'error' && !session.friendly_error && !friendlyError)}
       <p role="alert">{sessionActionError || session.message || 'Mirror stopped unexpectedly'}</p>
     {:else if missingDeps || depsError || engineError}
       <p role="alert">Engine unavailable. Check Settings.</p>
@@ -1249,3 +1345,7 @@
     </div>
   </footer>
 </div>
+"
+{#if help}
+  <HelpDialog mode={help} onClose={() => help = null} />
+{/if}

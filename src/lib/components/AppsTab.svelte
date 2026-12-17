@@ -3,13 +3,14 @@
   import type { AdbDevice, LaunchAppResult, MirrorConfig } from '../types';
 
   interface Props {
+    refreshVersion: number;
     selectedDevice: AdbDevice | null;
     adbFound: boolean;
     scrcpyFound: boolean;
     buildLaunchConfig: () => MirrorConfig;
   }
 
-  let { selectedDevice, adbFound, scrcpyFound, buildLaunchConfig }: Props = $props();
+  let { refreshVersion, selectedDevice, adbFound, scrcpyFound, buildLaunchConfig }: Props = $props();
 
   const PROTECTED_VPN_PACKAGE = 'com.tailscale.ipn';
   const VPN_CAUTION_PACKAGES = new Set([
@@ -30,7 +31,6 @@
   let searchQuery = $state('');
   let launchingPackage = $state<string | null>(null);
   let launchNotice = $state<{ tone: 'success' | 'warning' | 'error'; text: string } | null>(null);
-  let lastLoadedSerial = $state<string | null>(null);
 
   let readySerial = $derived(
     selectedDevice && selectedDevice.state === 'device' ? selectedDevice.serial : null
@@ -73,34 +73,6 @@
     return String(err);
   }
 
-  async function refreshPackages(serialOverride?: string | null) {
-    const targetSerial = serialOverride ?? readySerial;
-    if (!targetSerial || !adbFound) {
-      packages = [];
-      loadError = null;
-      lastLoadedSerial = null;
-      return;
-    }
-
-    loading = true;
-    loadError = null;
-    try {
-      const list = await invoke<string[]>('list_installed_apps', { serial: targetSerial });
-      if (readySerial === targetSerial) {
-        packages = list;
-        lastLoadedSerial = targetSerial;
-      }
-    } catch (err) {
-      if (readySerial === targetSerial) {
-        loadError = formatError(err);
-      }
-    } finally {
-      if (readySerial === targetSerial) {
-        loading = false;
-      }
-    }
-  }
-
   async function handleLaunchApp(pkg: string) {
     if (!readySerial || !scrcpyFound || launchingPackage !== null) {
       return;
@@ -137,16 +109,27 @@
   }
 
   $effect(() => {
+    // The phone bar also reloads packages when the selected phone stays the same.
+    void refreshVersion;
     const serial = readySerial;
-    if (!adbFound || !serial) {
-      packages = [];
-      loadError = null;
-      lastLoadedSerial = null;
-      return;
-    }
-    if (serial !== lastLoadedSerial) {
-      void refreshPackages(serial);
-    }
+    packages = [];
+    loadError = null;
+    loading = false;
+    if (!adbFound || !serial) return;
+
+    let stale = false;
+    loading = true;
+    invoke<string[]>('list_installed_apps', { serial })
+      .then((list) => {
+        if (!stale) packages = list;
+      })
+      .catch((error) => {
+        if (!stale) loadError = formatError(error);
+      })
+      .finally(() => {
+        if (!stale) loading = false;
+      });
+    return () => { stale = true; };
   });
 </script>
 
@@ -208,29 +191,6 @@
         </span>
       </div>
 
-      <button
-        type="button"
-        onclick={() => refreshPackages()}
-        disabled={loading || !readySerial || !adbFound}
-        aria-label="Refresh installed apps"
-        class="ui-btn-secondary"
-      >
-        <svg
-          class="h-3.5 w-3.5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M4 4v5h5M20 20v-5h-5M5.64 18.36A9 9 0 0 0 19.5 14.5M18.36 5.64A9 9 0 0 0 4.5 9.5"
-          />
-        </svg>
-        <span>{loading ? 'Loading...' : 'Refresh'}</span>
-      </button>
     </div>
 
     <!-- Search / Filter Bar -->
@@ -308,8 +268,7 @@
       <div
         class="rounded-md border border-dashed border-line-strong bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
       >
-        Select an authorized ADB device to browse installed third-party apps and launch them in
-        independent virtual displays.
+        Connect a phone to view apps
       </div>
     {:else if loadError}
       <div
@@ -322,13 +281,13 @@
       <div
         class="rounded-md border border-line-subtle bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
       >
-        Querying installed apps from {selectedDevice?.model ?? readySerial}...
+        Loading apps…
       </div>
     {:else if packages.length === 0}
       <div
         class="rounded-md border border-dashed border-line-strong bg-window px-4 py-6 text-center text-[12.5px] text-ink-secondary"
       >
-        No third-party packages found on this device. Click Refresh to query again.
+        No third-party packages found on this device.
       </div>
     {:else if filteredPackages.length === 0}
       <div

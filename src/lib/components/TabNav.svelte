@@ -10,10 +10,10 @@
   let { activeTab, missingDeps, onSelectTab }: Props = $props();
 
   const TABS: { id: TabId; label: string }[] = [
-    { id: 'control', label: 'Control' },
+    { id: 'control', label: 'Mirror' },
     { id: 'apps', label: 'Apps' },
     { id: 'files', label: 'Files' },
-    { id: 'advanced', label: 'Advanced' },
+    { id: 'advanced', label: 'Settings' },
   ];
 
   function handleKeydown(event: KeyboardEvent, index: number) {
@@ -39,7 +39,7 @@
 
 <nav aria-label="Workspace sections">
   <div
-    class="ui-segment-track flex h-[36px] w-full"
+    class="ui-segment-track workspace-tabs mx-auto flex h-10 w-full max-w-[380px]"
     role="tablist"
     aria-label="Mirandro workspace tabs"
   >

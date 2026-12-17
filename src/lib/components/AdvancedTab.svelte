@@ -82,8 +82,8 @@
 
   const THEME_OPTIONS: { id: ThemePreference; label: string }[] = [
     { id: 'system', label: 'System' },
-    { id: 'light', label: 'Daylight' },
-    { id: 'dark', label: 'Night' },
+    { id: 'day', label: 'Day' },
+    { id: 'night', label: 'Night' },
   ];
 
   let activeRecordDir = $derived(customRecordDir.trim() || defaultRecordDir);
@@ -110,7 +110,7 @@
     switch (engineStatus.activeSource) {
       case 'bundled':
         return {
-          label: 'Bundled',
+          label: 'Built-in Engine',
           dot: 'bg-live',
           pill: 'border-live-border bg-live-bg text-live',
         };
@@ -168,9 +168,6 @@
       <h2 id="appearance-heading" class="text-[14px] font-semibold text-ink-primary">
         Appearance
       </h2>
-      <p class="mt-0.5 text-[12px] text-ink-secondary">
-        Follow host OS theme or lock Mirandro to Daylight or Night.
-      </p>
     </div>
 
     <div
@@ -196,194 +193,11 @@
     </div>
   </section>
 
-  <!-- Engine Source -->
-  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="engine-source-heading">
-    <div class="flex flex-wrap items-center justify-between gap-2.5">
-      <div class="flex flex-wrap items-center gap-2">
-        <h2 id="engine-source-heading" class="text-[14px] font-semibold text-ink-primary">
-          Engine Source
-        </h2>
-        <span
-          class="inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[11px] font-medium {activeSourceBadge.pill}"
-          role="status"
-          aria-live="polite"
-          aria-label="Active engine source: {activeSourceBadge.label}"
-        >
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full {activeSourceBadge.dot}"
-            aria-hidden="true"
-          ></span>
-          <span>{activeSourceBadge.label}</span>
-        </span>
-        <span
-          class="rounded-xs border border-line-subtle bg-tray px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary"
-        >
-          {osName}
-        </span>
-      </div>
-
-      <button
-        type="button"
-        onclick={onRecheckEngine}
-        disabled={recheckingEngine}
-        aria-label="Recheck Engine"
-        class="ui-btn-secondary"
-      >
-        {recheckingEngine ? 'Rechecking...' : 'Recheck Engine'}
-      </button>
-    </div>
-
-    <!-- Binary Resolution Mode -->
-    <div class="flex flex-wrap items-center justify-between gap-2.5">
-      <span id="engine-preference-label" class="text-[12.5px] text-ink-secondary">
-        Binary resolution mode
-      </span>
-      <div
-        role="radiogroup"
-        aria-labelledby="engine-preference-label"
-        class="ui-segment-track h-[34px]"
-      >
-        <button
-          type="button"
-          role="radio"
-          aria-checked={activePreference === 'auto'}
-          disabled={recheckingEngine}
-          onclick={() => onSetEnginePreference('auto')}
-          class="ui-segment-btn h-full px-3 py-0"
-        >
-          Auto (Bundled)
-        </button>
-        <button
-          type="button"
-          role="radio"
-          aria-checked={activePreference === 'system_path'}
-          disabled={recheckingEngine}
-          onclick={() => onSetEnginePreference('system_path')}
-          class="ui-segment-btn h-full px-3 py-0"
-        >
-          System PATH
-        </button>
-      </div>
-    </div>
-
-    <!-- Detected Binaries -->
-    <div class="divide-y divide-line-subtle border-t border-line-subtle pt-1 text-[12px]">
-      <div class="flex flex-wrap items-center justify-between gap-2 py-2">
-        <div class="flex items-center gap-2">
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
-              ? 'bg-ink-muted'
-              : scrcpyAvailable
-                ? 'bg-live'
-                : 'bg-danger'}"
-            aria-hidden="true"
-          ></span>
-          <span class="font-mono font-medium text-ink-primary">scrcpy</span>
-          <span class="font-mono text-ink-secondary tabular-nums">
-            {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
-              checking...
-            {:else if scrcpyAvailable}
-              {scrcpyVersion ?? 'available'}
-            {:else}
-              unavailable
-            {/if}
-          </span>
-        </div>
-        {#if engineStatus?.scrcpyPath}
-          <span
-            class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
-            title={engineStatus.scrcpyPath}
-          >
-            {engineStatus.scrcpyPath}
-          </span>
-        {/if}
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-2 py-2">
-        <div class="flex items-center gap-2">
-          <span
-            class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
-              ? 'bg-ink-muted'
-              : adbAvailable
-                ? 'bg-live'
-                : 'bg-danger'}"
-            aria-hidden="true"
-          ></span>
-          <span class="font-mono font-medium text-ink-primary">adb</span>
-          <span class="font-mono text-ink-secondary tabular-nums">
-            {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
-              checking...
-            {:else if adbAvailable}
-              {adbVersion ?? 'available'}
-            {:else}
-              unavailable
-            {/if}
-          </span>
-        </div>
-        {#if engineStatus?.adbPath}
-          <span
-            class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
-            title={engineStatus.adbPath}
-          >
-            {engineStatus.adbPath}
-          </span>
-        {/if}
-      </div>
-    </div>
-
-    <!-- Fallback Notice -->
-    {#if engineStatus?.fallbackReason}
-      <div
-        class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
-        role="status"
-      >
-        Bundled fallback: {engineStatus.fallbackReason}
-      </div>
-    {/if}
-
-    <!-- Unavailable / IPC Error Banner -->
-    {#if engineStatus?.activeSource === 'unavailable' && engineStatus.errorMessage}
-      <div
-        class="space-y-1.5 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
-        role="alert"
-      >
-        <p>{engineStatus.errorMessage}</p>
-        <p class="text-[11.5px]">
-          Install on PATH and click Recheck Engine:
-          <code
-            class="ml-1 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
-          >
-            {installHint}
-          </code>
-        </p>
-      </div>
-    {:else if combinedEngineError}
-      <div
-        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
-        role="alert"
-      >
-        {combinedEngineError}
-      </div>
-    {:else if missingDeps}
-      <div
-        class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
-        role="status"
-      >
-        Install missing tools and click Recheck Engine:
-        <code
-          class="ml-1.5 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
-        >
-          {installHint}
-        </code>
-      </div>
-    {/if}
-  </section>
-
   <!-- Wi-Fi & TCP/IP Connection -->
   <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="wifi-heading">
     <div class="flex flex-wrap items-center justify-between gap-2">
       <h2 id="wifi-heading" class="text-[14px] font-semibold text-ink-primary">
-        Wi-Fi &amp; TCP/IP Connection
+        Wireless Setup
       </h2>
       {#if readyUsbDevice}
         <span class="text-[11.5px] text-ink-muted">
@@ -405,7 +219,7 @@
           type="text"
           value={wifiHost}
           oninput={(e) => onChangeWifiHost((e.currentTarget as HTMLInputElement).value)}
-          placeholder="Auto-filled via USB (e.g. 10.0.0.25)"
+          placeholder="Auto-filled via USB"
           autocomplete="off"
           spellcheck="false"
           class="ui-input h-[32px] px-2.5 font-mono"
@@ -585,4 +399,189 @@
       via graceful shutdown.
     </p>
   </section>
+  <details class="ui-card p-4">
+    <summary class="text-sm font-semibold">Engine &amp; Diagnostics</summary>
+    <!-- Engine Source -->
+    <section class="flex flex-col gap-3 pt-3" aria-labelledby="engine-source-heading">
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <div class="flex flex-wrap items-center gap-2">
+          <h2 id="engine-source-heading" class="text-[14px] font-semibold text-ink-primary">
+            Engine Source
+          </h2>
+          <span
+            class="inline-flex items-center gap-1.5 rounded-xs border px-2 py-0.5 text-[11px] font-medium {activeSourceBadge.pill}"
+            role="status"
+            aria-live="polite"
+            aria-label="Active engine source: {activeSourceBadge.label}"
+          >
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {activeSourceBadge.dot}"
+              aria-hidden="true"
+            ></span>
+            <span>{activeSourceBadge.label}</span>
+          </span>
+          <span
+            class="rounded-xs border border-line-subtle bg-tray px-1.5 py-0.5 text-[11px] font-medium text-ink-secondary"
+          >
+            {osName}
+          </span>
+        </div>
+
+        <button
+          type="button"
+          onclick={onRecheckEngine}
+          disabled={recheckingEngine}
+          aria-label="Recheck Engine"
+          class="ui-btn-secondary"
+        >
+          {recheckingEngine ? 'Rechecking...' : 'Recheck Engine'}
+        </button>
+      </div>
+
+      <!-- Binary Resolution Mode -->
+      <div class="flex flex-wrap items-center justify-between gap-2.5">
+        <span id="engine-preference-label" class="text-[12.5px] text-ink-secondary">
+          Binary resolution mode
+        </span>
+        <div
+          role="radiogroup"
+          aria-labelledby="engine-preference-label"
+          class="ui-segment-track h-[34px]"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={activePreference === 'auto'}
+            disabled={recheckingEngine}
+            onclick={() => onSetEnginePreference('auto')}
+            class="ui-segment-btn h-full px-3 py-0"
+          >
+            Built-in Engine
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={activePreference === 'system_path'}
+            disabled={recheckingEngine}
+            onclick={() => onSetEnginePreference('system_path')}
+            class="ui-segment-btn h-full px-3 py-0"
+          >
+            System PATH
+          </button>
+        </div>
+      </div>
+
+      <!-- Detected Binaries -->
+      <div class="divide-y divide-line-subtle border-t border-line-subtle pt-1 text-[12px]">
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+          <div class="flex items-center gap-2">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+                ? 'bg-ink-muted'
+                : scrcpyAvailable
+                  ? 'bg-live'
+                  : 'bg-danger'}"
+              aria-hidden="true"
+            ></span>
+            <span class="font-mono font-medium text-ink-primary">scrcpy</span>
+            <span class="font-mono text-ink-secondary tabular-nums">
+              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+                checking...
+              {:else if scrcpyAvailable}
+                {scrcpyVersion ?? 'available'}
+              {:else}
+                unavailable
+              {/if}
+            </span>
+          </div>
+          {#if engineStatus?.scrcpyPath}
+            <span
+              class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
+              title={engineStatus.scrcpyPath}
+            >
+              {engineStatus.scrcpyPath}
+            </span>
+          {/if}
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-2 py-2">
+          <div class="flex items-center gap-2">
+            <span
+              class="h-1.5 w-1.5 shrink-0 rounded-full {depsLoading && !engineStatus && !deps
+                ? 'bg-ink-muted'
+                : adbAvailable
+                  ? 'bg-live'
+                  : 'bg-danger'}"
+              aria-hidden="true"
+            ></span>
+            <span class="font-mono font-medium text-ink-primary">adb</span>
+            <span class="font-mono text-ink-secondary tabular-nums">
+              {#if (recheckingEngine || depsLoading) && !engineStatus && !deps}
+                checking...
+              {:else if adbAvailable}
+                {adbVersion ?? 'available'}
+              {:else}
+                unavailable
+              {/if}
+            </span>
+          </div>
+          {#if engineStatus?.adbPath}
+            <span
+              class="max-w-[320px] truncate font-mono text-[11.5px] text-ink-muted"
+              title={engineStatus.adbPath}
+            >
+              {engineStatus.adbPath}
+            </span>
+          {/if}
+        </div>
+      </div>
+
+      <!-- Fallback Notice -->
+      {#if engineStatus?.fallbackReason}
+        <div
+          class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
+          role="status"
+        >
+          Bundled fallback: {engineStatus.fallbackReason}
+        </div>
+      {/if}
+
+      <!-- Unavailable / IPC Error Banner -->
+      {#if engineStatus?.activeSource === 'unavailable' && engineStatus.errorMessage}
+        <div
+          class="space-y-1.5 rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+          role="alert"
+        >
+          <p>{engineStatus.errorMessage}</p>
+          <p class="text-[11.5px]">
+            Install on PATH and click Recheck Engine:
+            <code
+              class="ml-1 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+            >
+              {installHint}
+            </code>
+          </p>
+        </div>
+      {:else if combinedEngineError}
+        <div
+          class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
+          role="alert"
+        >
+          {combinedEngineError}
+        </div>
+      {:else if missingDeps}
+        <div
+          class="rounded-md border border-warn-border bg-warn-bg px-3 py-2 text-[12px] text-warn"
+          role="status"
+        >
+          Install missing tools and click Recheck Engine:
+          <code
+            class="ml-1.5 rounded-xs border border-line-subtle bg-card px-1.5 py-0.5 font-mono text-[11px] text-ink-primary"
+          >
+            {installHint}
+          </code>
+        </div>
+      {/if}
+    </section>
+  </details>
 </div>

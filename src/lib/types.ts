@@ -127,9 +127,9 @@ export interface TelemetrySnapshot {
 
 export type TabId = 'control' | 'apps' | 'files' | 'advanced';
 
-export type ThemePreference = 'system' | 'light' | 'dark';
+export type ThemePreference = 'system' | 'day' | 'night';
 
-export type ResolvedTheme = 'light' | 'dark';
+export type ResolvedTheme = 'day' | 'night';
 
 export interface WifiNotice {
   tone: 'success' | 'warning' | 'error';

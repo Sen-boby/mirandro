@@ -7,19 +7,13 @@
     AdbDevice,
     FileActionResult,
     FileTransferAction,
-    ScreenshotNotice,
   } from '../types';
 
   interface Props {
     selectedDevice: AdbDevice | null;
     adbFound: boolean;
     defaultScreenshotsDir: string | null;
-    lastScreenshotPath: string | null;
-    screenshotBusy: boolean;
-    screenshotNotice: ScreenshotNotice | null;
     openingFolder: boolean;
-    screenshotOpenError: string | null;
-    onTakeScreenshot: () => void;
     onOpenFolder: (path: string) => void;
   }
 
@@ -36,12 +30,7 @@
     selectedDevice,
     adbFound,
     defaultScreenshotsDir,
-    lastScreenshotPath,
-    screenshotBusy,
-    screenshotNotice,
     openingFolder,
-    screenshotOpenError,
-    onTakeScreenshot,
     onOpenFolder,
   }: Props = $props();
 
@@ -266,10 +255,7 @@
         </p>
       {:else}
         <p class="text-[13px] font-medium text-ink-secondary">
-          Select a ready ADB device to enable drag-and-drop transfers
-        </p>
-        <p class="text-[11.5px] text-ink-secondary">
-          Supports automatic APK installation and file push over USB or Wi-Fi ADB.
+          Connect a phone to transfer files
         </p>
       {/if}
     </div>
@@ -399,138 +385,46 @@
     {/if}
   </section>
 
-  <!-- One-Click Screenshot Card -->
-  <section class="ui-card flex flex-col gap-3 p-4" aria-labelledby="screenshot-heading">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <h2 id="screenshot-heading" class="text-[14px] font-semibold text-ink-primary">
-          One-Click Screenshot
-        </h2>
-        <p class="mt-0.5 text-[12.5px] text-ink-secondary">
-          Capture a full-resolution PNG directly to your Pictures/Mirandro folder.
-        </p>
-      </div>
-
-      <button
-        type="button"
-        onclick={onTakeScreenshot}
-        disabled={!canTransfer || screenshotBusy}
-        class="ui-btn-primary h-[32px] px-3 text-[12px]"
+  <div
+    class="ui-card flex flex-wrap items-center justify-between gap-2.5 p-4"
+  >
+    <div class="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
+      <span class="shrink-0 text-[11.5px] font-medium text-ink-secondary">
+        Screenshots folder
+      </span>
+      <code
+        class="truncate rounded-xs border border-line-subtle bg-tray px-2 py-0.5 font-mono text-[11.5px] text-ink-primary"
+        title={defaultScreenshotsDir ?? undefined}
       >
-        <svg
-          class="h-3.5 w-3.5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M4 7h3l2-2h6l2 2h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V8a1 1 0 0 1 1-1Z"
-          />
-          <circle cx="12" cy="13" r="3.5" />
-        </svg>
-        <span>{screenshotBusy ? 'Capturing...' : 'Take Screenshot'}</span>
-      </button>
+        {defaultScreenshotsDir ?? 'Pictures/Mirandro'}
+      </code>
     </div>
 
-    <div
-      class="flex flex-wrap items-center justify-between gap-2.5 border-t border-line-subtle pt-3"
+    <button
+      type="button"
+      onclick={() => {
+        if (defaultScreenshotsDir) {
+          onOpenFolder(defaultScreenshotsDir);
+        }
+      }}
+      disabled={!defaultScreenshotsDir || openingFolder}
+      class="ui-btn-secondary shrink-0"
     >
-      <div class="flex min-w-0 flex-1 items-center gap-2 text-[12px]">
-        <span class="shrink-0 text-[11.5px] font-medium text-ink-secondary">
-          Screenshots folder
-        </span>
-        <code
-          class="truncate rounded-xs border border-line-subtle bg-tray px-2 py-0.5 font-mono text-[11.5px] text-ink-primary"
-          title={defaultScreenshotsDir ?? undefined}
-        >
-          {defaultScreenshotsDir ?? 'Pictures/Mirandro'}
-        </code>
-      </div>
-
-      <button
-        type="button"
-        onclick={() => {
-          if (defaultScreenshotsDir) {
-            onOpenFolder(defaultScreenshotsDir);
-          }
-        }}
-        disabled={!defaultScreenshotsDir || openingFolder}
-        class="ui-btn-secondary shrink-0"
+      <svg
+        class="h-3.5 w-3.5"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="2"
+        aria-hidden="true"
       >
-        <svg
-          class="h-3.5 w-3.5"
-          viewBox="0 0 24 24"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="2"
-          aria-hidden="true"
-        >
-          <path
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-          />
-        </svg>
-        <span>Open Folder</span>
-      </button>
-    </div>
-
-    {#if screenshotNotice}
-      {@const revealTarget = screenshotNotice.path ?? lastScreenshotPath}
-      <div
-        class="flex flex-wrap items-center justify-between gap-2.5 rounded-md border px-3 py-2 text-[12px] {screenshotNotice.tone ===
-        'success'
-          ? 'border-live-border bg-live-bg text-live'
-          : 'border-danger-border bg-danger-bg text-danger'}"
-        role={screenshotNotice.tone === 'error' ? 'alert' : 'status'}
-      >
-        <div class="min-w-0 flex-1">
-          <p class="font-medium">{screenshotNotice.text}</p>
-          {#if revealTarget && screenshotNotice.tone === 'success'}
-            <p class="mt-0.5 truncate font-mono text-[11px]" title={revealTarget}>
-              {revealTarget}
-            </p>
-          {/if}
-        </div>
-
-        {#if screenshotNotice.tone === 'success' && revealTarget}
-          <button
-            type="button"
-            onclick={() => onOpenFolder(revealTarget)}
-            disabled={openingFolder}
-            class="ui-btn-secondary h-[28px] shrink-0 px-2.5 text-[11.5px]"
-          >
-            <svg
-              class="h-3.5 w-3.5"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-              aria-hidden="true"
-            >
-              <path
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
-              />
-            </svg>
-            <span>Open Folder</span>
-          </button>
-        {/if}
-      </div>
-    {/if}
-
-    {#if screenshotOpenError}
-      <div
-        class="rounded-md border border-danger-border bg-danger-bg px-3 py-2 text-[12px] text-danger"
-        role="alert"
-      >
-        {screenshotOpenError}
-      </div>
-    {/if}
-  </section>
+        <path
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"
+        />
+      </svg>
+      <span>Open Folder</span>
+    </button>
+  </div>
 </div>

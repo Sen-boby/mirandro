@@ -69,7 +69,7 @@
   let resolvedTheme = $derived(resolveTheme(themePreference, systemPrefersDark));
 
   $effect(() => {
-    applyResolvedTheme(resolvedTheme);
+    void applyResolvedTheme(resolvedTheme, themePreference);
   });
 
   function handleSetThemePreference(preference: ThemePreference) {
@@ -290,13 +290,11 @@
         (selectedDevice === null && hasDirectWifiTarget))
   );
 
-  let canTakeScreenshot = $derived(
-    Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
-  );
-
   let hasReadyDevice = $derived(
     Boolean(adbAvailable && selectedDevice && selectedDevice.state === 'device')
   );
+  let canTakeScreenshot = $derived(hasReadyDevice && !screenshotBusy);
+  let recordArmed = $derived(hasReadyDevice && recordEnabled);
 
   let osName = $derived.by(() => {
     switch (deps?.os) {
@@ -725,14 +723,14 @@
       camera_audio: cameraAudio,
       camera_rotation: cameraRotation,
       camera_flip: cameraFlip,
-      record_enabled: recordEnabled,
+      record_enabled: recordArmed,
       record_dir: customDirTrimmed.length > 0 ? customDirTrimmed : null,
       record_path: null,
     };
   }
 
   async function handleTakeScreenshot() {
-    if (!canTakeScreenshot || !selectedDevice || screenshotBusy) {
+    if (!canTakeScreenshot || !selectedDevice) {
       return;
     }
 
@@ -1229,11 +1227,12 @@
       </div>
     {/if}
     <div class="actions">
-      <button class="pill" disabled={!canTakeScreenshot || screenshotBusy} onclick={handleTakeScreenshot}>
+      <button class="pill" disabled={!canTakeScreenshot} onclick={handleTakeScreenshot}>
         <Icon name="shot" />{screenshotBusy ? 'Saving…' : 'Screenshot'}
       </button>
-      <button class="pill" class:recording aria-pressed={locked ? session.is_recording : recordEnabled}
-        title="Record when mirroring starts" disabled={locked} onclick={() => recordEnabled = !recordEnabled}>
+      <button class="pill" class:recording aria-pressed={locked ? session.is_recording : recordArmed}
+        disabled={locked || !hasReadyDevice} title="Record when mirroring starts"
+        onclick={() => recordEnabled = !recordEnabled}>
         <Icon name="record" />
         {#if recording}
           Recording {String(Math.floor(elapsed / 60)).padStart(2, '0')}:{String(elapsed % 60).padStart(2, '0')}

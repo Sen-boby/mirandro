@@ -1,3 +1,4 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import type { ResolvedTheme, ThemePreference } from './types';
 
 export const THEME_STORAGE_KEY = 'mirandro-theme';
@@ -49,11 +50,21 @@ export function resolveTheme(
   return preference;
 }
 
-export function applyResolvedTheme(resolved: ResolvedTheme): void {
+export async function applyResolvedTheme(
+  resolved: ResolvedTheme,
+  preference: ThemePreference
+): Promise<void> {
   if (typeof document === 'undefined') {
     return;
   }
+  const scheme = resolved === 'night' ? 'dark' : 'light';
   const root = document.documentElement;
   root.dataset.theme = resolved;
-  root.style.colorScheme = resolved === 'night' ? 'dark' : 'light';
+  root.style.colorScheme = scheme;
+
+  try {
+    await getCurrentWindow().setTheme(preference === 'system' ? null : scheme);
+  } catch {
+    // Browser previews and headless tests may have no native window.
+  }
 }

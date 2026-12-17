@@ -153,7 +153,7 @@ pub fn split_host_port(value: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port))
 }
 
-fn looks_like_wifi_serial(serial: &str) -> bool {
+pub(crate) fn looks_like_wifi_serial(serial: &str) -> bool {
     if serial.contains("._adb-tls-connect._tcp") || serial.contains("._adb._tcp") {
         return true;
     }
@@ -759,13 +759,22 @@ fn reset_step(engine: &EngineState, command: &str) -> Result<(), String> {
 #[tauri::command]
 pub async fn reset_adb_connection(
     engine: State<'_, EngineState>,
+    state: State<'_, crate::session::AppState>,
 ) -> Result<ResetResult, crate::diagnostics::FriendlyError> {
     use crate::diagnostics::classify;
+    state.diagnostics().attempt("Reset connection");
+    let failed = |reason: String| {
+        let error = classify(&reason);
+        state
+            .diagnostics()
+            .fail(&error, &reason, "", &Err(reason.clone()));
+        error
+    };
     let worker = engine.inner().clone();
     tauri::async_runtime::spawn_blocking(move || reset_step(&worker, "kill-server"))
         .await
-        .map_err(|_| classify("adb server"))?
-        .map_err(|e| classify(&e))?;
+        .unwrap_or_else(|_| Err("ADB server stop failed".into()))
+        .map_err(failed)?;
     tokio::time::sleep(Duration::from_millis(1000)).await;
     let worker = engine.inner().clone();
     let devices = tauri::async_runtime::spawn_blocking(move || {
@@ -773,8 +782,8 @@ pub async fn reset_adb_connection(
         scan_devices(&worker)
     })
     .await
-    .map_err(|_| classify("adb server"))?
-    .map_err(|e| classify(&e))?;
+    .unwrap_or_else(|_| Err("ADB server restart failed".into()))
+    .map_err(failed)?;
     let error = if devices.iter().any(|d| d.state == "device") {
         None
     } else if devices.is_empty() {
@@ -788,6 +797,14 @@ pub async fn reset_adb_connection(
                 .join(" "),
         ))
     };
+    if let Some(error) = &error {
+        state.diagnostics().fail(
+            error,
+            "No ready device after reset",
+            "",
+            &Ok(devices.clone()),
+        );
+    }
     Ok(ResetResult {
         success: true,
         devices,

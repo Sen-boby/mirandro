@@ -52,11 +52,18 @@ test('Bento tabs, connection states and recovery', async (t) => {
   }
   const error = { message: 'Check phone', primary_action: 'setup_guide', secondary_action: 'retry', can_copy_report: true };
   const setup = view({ tab: 'control', error, help: 'setup_guide' });
+  assert.doesNotMatch(setup, /1\. Plug USB data cable/);
   for (const label of ['Check phone', 'Setup Guide', 'Retry', 'Copy Error Details', 'Windows &amp; Phone Setup Guide']) {
     assert.ok(setup.includes(label), label);
   }
-  const stuck = view({ tab: 'control', error: { ...error, primary_action: 'reset_connection', secondary_action: null } });
+  const stuck = view({
+    tab: 'control',
+    devices: [{ transport: 'wifi', state: 'offline' }],
+    error: { ...error, code: 'connection_stuck', primary_action: 'reset_connection', secondary_action: null },
+  });
   assert.match(stuck, /Reset Connection/);
+  assert.doesNotMatch(stuck, /1\. Plug USB data cable/);
+  assert.match(stuck, /Quality.*Brightness/s);
   const blocked = view({ tab: 'apps', help: 'how_to_fix', error: {
     ...error, primary_action: 'how_to_fix', secondary_action: null, can_copy_report: false,
   } });

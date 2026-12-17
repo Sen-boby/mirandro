@@ -168,7 +168,7 @@
   let notice = $state<SessionNotice | null>(null);
   let help = $state<'setup_guide' | 'how_to_fix' | null>(null);
   let resetting = $state(false);
-  let showSetup = $derived(session.status !== 'live' && !devices.some(d => d.state === 'device'));
+  let showSetup = $derived(!friendlyError && session.status !== 'live' && !devices.some(d => d.state === 'device'));
 
   function applySession(snapshot: SessionSnapshot) {
     session = snapshot;

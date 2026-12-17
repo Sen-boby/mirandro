@@ -9,7 +9,27 @@ mod session;
 mod telemetry;
 mod tray;
 
-use tauri::Manager;
+use tauri::{Manager, State};
+
+#[tauri::command]
+async fn build_error_report(
+    engine: State<'_, engine::EngineState>,
+    state: State<'_, session::AppState>,
+    options: session::MirrorConfig,
+) -> Result<String, String> {
+    let engine = engine.inner().clone();
+    let diagnostics = state.diagnostics().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        diagnostics::build_error_report(
+            &diagnostics,
+            engine.active_status(),
+            &adb::scan_devices(&engine),
+            &options,
+        )
+    })
+    .await
+    .map_err(|_| "Could not build the error report.".to_string())
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -40,7 +60,7 @@ pub fn run() {
             engine::recheck_engine_status,
             adb::list_devices,
             adb::reset_adb_connection,
-            diagnostics::build_error_report,
+            build_error_report,
             adb::probe_tcp,
             adb::enable_tcpip,
             adb::connect_wifi,

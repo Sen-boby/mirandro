@@ -123,7 +123,7 @@
   gap: 12px;
 }
 
-main { overflow: auto; scroll-padding: 6px; }
+main { min-height: 0; overflow-y: auto; scroll-padding: 6px; }
 .empty-state {
   display: flex;
   flex-direction: column;
@@ -335,4 +335,5 @@ footer p, .capture { margin-bottom: 8px; overflow-wrap: anywhere; max-height: 60
 }
 .setup span { display: inline-flex; align-items: center; gap: 6px; }
 .setup svg { color: var(--text-muted); }
-main:has(.setup, [role='alert']) .mirror-grid { min-height: min(320px, 100%); }
+main:has(.setup) .mirror-grid { min-height: min(320px, 100%); }
+main:has([role='alert']) .mirror-grid { min-height: 0; }

@@ -1,8 +1,8 @@
 use crate::adb::{
-    format_wifi_target, probe_tcp_blocking, split_host_port, validate_host_port, validate_serial,
-    TCP_PROBE_TIMEOUT,
+    format_wifi_target, probe_tcp_blocking, scan_devices, split_host_port, validate_host_port,
+    validate_serial, TCP_PROBE_TIMEOUT,
 };
-use crate::diagnostics::{classify, Diagnostics, FriendlyError};
+use crate::diagnostics::{classify, DeviceScan, Diagnostics, FriendlyError, ProcessLog};
 use crate::engine::{EngineSource, EngineState};
 use crate::process;
 use crate::telemetry::{TelemetryState, TelemetryTarget};
@@ -173,11 +173,11 @@ struct SessionStateInner {
     snapshot: SessionSnapshot,
     active: Option<Arc<ActiveSession>>,
     last_config: Option<MirrorConfig>,
-    diagnostics: Arc<Mutex<Diagnostics>>,
 }
 
 #[derive(Clone)]
 pub struct AppState {
+    diagnostics: Arc<Mutex<Diagnostics>>,
     inner: Arc<Mutex<SessionStateInner>>,
 }
 
@@ -189,23 +189,13 @@ impl AppState {
                 snapshot: SessionSnapshot::idle(None),
                 active: None,
                 last_config: None,
-                diagnostics: Default::default(),
             })),
+            diagnostics: Default::default(),
         }
     }
 
-    pub fn diagnostics(&self) -> (Diagnostics, Option<String>) {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        let logs = guard
-            .diagnostics
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let serial = guard
-            .last_config
-            .as_ref()
-            .and_then(|c| c.serial.clone().or_else(|| c.wifi_host.clone()));
-        (logs, serial)
+    pub fn diagnostics(&self) -> std::sync::MutexGuard<'_, Diagnostics> {
+        self.diagnostics.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
@@ -592,7 +582,7 @@ fn read_system_setting_u32(
     engine: &EngineState,
     serial: &str,
     key: &str,
-    logs: &Mutex<Diagnostics>,
+    logs: &Mutex<ProcessLog>,
 ) -> Option<u32> {
     let output = engine
         .run_adb(
@@ -614,7 +604,7 @@ fn read_system_setting_u32(
 fn capture_brightness_snapshot(
     engine: &EngineState,
     serial: &str,
-    logs: &Mutex<Diagnostics>,
+    logs: &Mutex<ProcessLog>,
 ) -> Option<BrightnessSnapshot> {
     let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode", logs);
     let level = read_system_setting_u32(engine, serial, "screen_brightness", logs);
@@ -787,7 +777,7 @@ fn spawn_output_watcher<R: Read + Send + 'static>(
     reader: R,
     app: AppHandle,
     saw_live: Arc<AtomicBool>,
-    logs: Arc<Mutex<Diagnostics>>,
+    logs: Arc<Mutex<ProcessLog>>,
     target: String,
 ) -> std::sync::mpsc::Receiver<()> {
     let (done, drained) = std::sync::mpsc::channel();
@@ -837,6 +827,8 @@ fn fail_session(
     session_id: u64,
     error: FriendlyError,
     code: Option<i32>,
+    reason: &str,
+    scan: &DeviceScan,
 ) {
     let emitted = {
         let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -847,6 +839,15 @@ fn fail_session(
         if !is_current {
             return;
         }
+        let target = guard.snapshot.target.as_deref().unwrap_or_default();
+        let error = if matches!(error.code, "unknown" | "no_device")
+            && selected_state(scan, target) == Some("offline")
+        {
+            classify("device offline")
+        } else {
+            error
+        };
+        state.diagnostics().fail(&error, reason, target, scan);
         let display = if guard.snapshot.status == SessionStatus::Live && code == Some(2) {
             "Device disconnected while mirroring."
         } else {
@@ -1084,6 +1085,29 @@ pub fn stop_mirror_blocking(state: &AppState, app: &AppHandle) -> SessionSnapsho
     stop_active_session_blocking(state, Some(app))
 }
 
+fn selected_state<'a>(scan: &'a DeviceScan, target: &str) -> Option<&'a str> {
+    scan.as_ref()
+        .ok()?
+        .iter()
+        .find(|d| d.serial == target)
+        .map(|d| d.state.as_str())
+}
+
+fn check_target(scan: &DeviceScan, target: &str, direct_wifi: bool) -> Result<(), String> {
+    if let Err(reason) = scan {
+        return Err(reason.clone());
+    }
+    match selected_state(scan, target) {
+        Some("device") => Ok(()),
+        Some("offline") => Err("Selected device offline".into()),
+        Some("unauthorized") => Err("Selected device unauthorized".into()),
+        // With --tcpip, scrcpy can establish a new connection itself.
+        None if direct_wifi => Ok(()),
+        None => Err("Selected device not found".into()),
+        Some(_) => Err("No authorized device available for mirroring".into()),
+    }
+}
+
 fn run_session_worker(
     app: AppHandle,
     state: AppState,
@@ -1097,7 +1121,27 @@ fn run_session_worker(
         return;
     }
 
+    state.diagnostics().attempt("Checking ADB devices");
+    let scan = scan_devices(&engine);
+    if active.stop_requested.load(Ordering::SeqCst) {
+        return;
+    }
+    let direct_wifi = spec.args.iter().any(|arg| arg.starts_with("--tcpip="));
+    if let Err(reason) = check_target(&scan, &spec.target_label, direct_wifi) {
+        fail_session(
+            &state,
+            &app,
+            session_id,
+            classify(&reason),
+            None,
+            &reason,
+            &scan,
+        );
+        return;
+    }
+
     if let Some((host, port)) = spec.tcp_probe_target {
+        state.diagnostics().attempt("Wi-Fi TCP check");
         update_active_snapshot(&state, &app, session_id, |snap| {
             snap.message = Some("Checking TCP reachability...".to_string());
         });
@@ -1113,6 +1157,8 @@ fn run_session_worker(
                 session_id,
                 classify("Connection failed"),
                 None,
+                &format!("TCP check failed ({:?}): {}", probe.status, probe.message),
+                &scan_devices(&engine),
             );
             return;
         }
@@ -1122,15 +1168,8 @@ fn run_session_worker(
         return;
     }
 
-    let mut attempts = vec!["normal"];
-    let mut logs = Arc::new(Mutex::new(Diagnostics::new(attempts.clone())));
-    {
-        let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if active.stop_requested.load(Ordering::SeqCst) {
-            return;
-        }
-        guard.diagnostics = logs.clone();
-    }
+    let mut attempt = "normal";
+    let mut logs = Arc::new(Mutex::new(ProcessLog::new(state.diagnostics.clone())));
     if !spec.mirror_mode.is_camera() && spec.turn_screen_off {
         if let Some(serial) = spec.telemetry_target.adb_serial.as_deref() {
             if let Some(snapshot) = capture_brightness_snapshot(&engine, serial, &logs) {
@@ -1156,6 +1195,7 @@ fn run_session_worker(
         if active.stop_requested.load(Ordering::SeqCst) {
             return;
         }
+        state.diagnostics().attempt(attempt);
         let status = engine.active_status();
         let bundled = status.active_source == EngineSource::Bundled;
         let (child_pid, stdout, stderr) = {
@@ -1176,13 +1216,19 @@ fn run_session_worker(
                         status.fallback_reason.as_deref().unwrap_or_default()
                     };
                     let detail = format!("{reason} {msg}");
-                    logs.lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(&detail, &spec.target_label);
+                    let scan = scan_devices(&engine);
                     if let Some(ctx) = take_brightness_restore(&active) {
                         restore_brightness_blocking(ctx);
                     }
-                    fail_session(&state, &app, session_id, classify(&detail), None);
+                    fail_session(
+                        &state,
+                        &app,
+                        session_id,
+                        classify(&detail),
+                        None,
+                        &detail,
+                        &scan,
+                    );
                     return;
                 }
             }
@@ -1265,47 +1311,40 @@ fn run_session_worker(
                 }
                 let retry = fallback(
                     &spec.args,
-                    attempts.last().unwrap(),
+                    attempt,
                     code,
                     saw_live.load(Ordering::SeqCst),
                     &detail,
                 );
                 if let Some(flag) = retry.filter(|_| terminal.is_none()) {
                     spec.args.push(flag.into());
-                    attempts.push(flag);
-                    logs = Arc::new(Mutex::new(Diagnostics::new(attempts.clone())));
-                    {
-                        let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
-                        if active.stop_requested.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        guard.diagnostics = logs.clone();
-                    }
+                    attempt = flag;
+                    logs = Arc::new(Mutex::new(ProcessLog::new(state.diagnostics.clone())));
                     if flag == MUTE {
                         let _ = app.emit("mirandro://session-notice", AUDIO_NOTICE);
                     }
                     continue 'attempt;
                 }
+                let failure_scan = (code != Some(0)).then(|| scan_devices(&engine));
                 if let Some(ctx) = take_brightness_restore(&active) {
                     restore_brightness_blocking(ctx);
                 }
                 if active.stop_requested.load(Ordering::SeqCst) {
                     return;
                 }
-                if code == Some(0) {
+                if let Some(scan) = failure_scan {
+                    let reason = match outcome {
+                        Ok(status) => format!("scrcpy exited: {status}"),
+                        Err(err) => format!("Could not wait for scrcpy: {err}"),
+                    };
+                    let error = terminal.unwrap_or_else(|| classify(&detail));
+                    fail_session(&state, &app, session_id, error, code, &reason, &scan);
+                } else {
                     finish_session_idle(
                         &state,
                         &app,
                         session_id,
                         "Mirror session ended.".into(),
-                        code,
-                    );
-                } else {
-                    fail_session(
-                        &state,
-                        &app,
-                        session_id,
-                        terminal.unwrap_or_else(|| classify(&detail)),
                         code,
                     );
                 }
@@ -1348,8 +1387,24 @@ pub fn start_mirror_with_config(
     app: &AppHandle,
     state: &AppState,
     config: MirrorConfig,
-) -> Result<SessionSnapshot, String> {
-    let spec = build_launch_spec(app, &config)?;
+) -> Result<SessionSnapshot, FriendlyError> {
+    state.diagnostics().start(&config);
+    let worker_engine = app
+        .try_state::<EngineState>()
+        .map(|s| s.inner().clone())
+        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
+    let reject = |reason: String| {
+        let scan = scan_devices(&worker_engine);
+        let target = config
+            .serial
+            .as_deref()
+            .or(config.wifi_host.as_deref())
+            .unwrap_or_default();
+        let error = classify(&reason);
+        state.diagnostics().fail(&error, &reason, target, &scan);
+        error
+    };
+    let spec = build_launch_spec(app, &config).map_err(reject)?;
 
     // Preserve user intent for tray restarts while clearing one-shot generated filenames.
     let mut stored_config = config.clone();
@@ -1365,10 +1420,10 @@ pub fn start_mirror_with_config(
                 SessionStatus::Connecting | SessionStatus::Live
             )
         {
-            return Err(
-                "A mirror session is already active. Stop it before starting a new one."
-                    .to_string(),
-            );
+            drop(guard);
+            return Err(reject(
+                "A mirror session is already active. Stop it before starting a new one.".into(),
+            ));
         }
 
         guard.next_session_id = guard.next_session_id.wrapping_add(1).max(1);
@@ -1400,7 +1455,6 @@ pub fn start_mirror_with_config(
         guard.active = Some(Arc::clone(&active));
         guard.snapshot = snapshot.clone();
         guard.last_config = Some(stored_config);
-        guard.diagnostics = Default::default();
         (active, snapshot)
     };
 
@@ -1411,10 +1465,6 @@ pub fn start_mirror_with_config(
 
     let worker_state = state.clone();
     let worker_app = app.clone();
-    let worker_engine = app
-        .try_state::<EngineState>()
-        .map(|s| s.inner().clone())
-        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
     thread::spawn(move || {
         run_session_worker(worker_app, worker_state, worker_engine, active, spec);
     });
@@ -1440,13 +1490,20 @@ pub async fn start_mirror(
     app: AppHandle,
     state: State<'_, AppState>,
     config: MirrorConfig,
-) -> Result<SessionSnapshot, String> {
+) -> Result<SessionSnapshot, FriendlyError> {
     let worker_state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         start_mirror_with_config(&app, &worker_state, config)
     })
     .await
-    .map_err(|err| format!("Failed to start mirror session: {err}"))?
+    .map_err(|_| {
+        let reason = "Mirror startup worker failed";
+        let error = classify(reason);
+        state
+            .diagnostics()
+            .fail(&error, reason, "", &Err(reason.into()));
+        error
+    })?
 }
 
 #[tauri::command]
@@ -1487,6 +1544,114 @@ mod tests {
             record_enabled: false,
             record_dir: None,
             record_path: None,
+        }
+    }
+
+    #[test]
+    fn checks_the_selected_device_before_launch() {
+        use super::{check_target, classify};
+        let scan = Ok(crate::adb::parse_adb_devices(
+            "ready device\nstale offline\nlocked unauthorized",
+        ));
+        assert!(check_target(&scan, "ready", false).is_ok());
+        assert!(check_target(&scan, "new", true).is_ok());
+        for (target, code) in [
+            ("stale", "connection_stuck"),
+            ("locked", "unauthorized"),
+            ("missing", "no_device"),
+        ] {
+            let reason = check_target(&scan, target, false).unwrap_err();
+            assert_eq!(classify(&reason).code, code);
+        }
+        let error = classify(&check_target(&scan, "stale", true).unwrap_err());
+        assert_eq!(
+            error.message,
+            "Connection blocked or stuck. Try resetting the connection."
+        );
+        assert_eq!(error.primary_action, "reset_connection");
+        assert!(error.can_copy_report);
+    }
+
+    #[test]
+    fn early_failure_report_preserves_offline_snapshot_after_reconnect() {
+        use super::{check_target, classify, Diagnostics};
+        use crate::adb::parse_adb_devices;
+        use crate::diagnostics::build_error_report;
+        use crate::engine::{EngineSource, EngineStatus};
+        let ip = [203, 0, 113, 42].map(|n| n.to_string()).join(".");
+        let target = format!("{ip}:5555");
+        let path = ["", "home", "fixture", "Private Folder", "capture.mp4"].join("/");
+        let config = MirrorConfig {
+            serial: Some(target.clone()),
+            record_path: Some(path.clone()),
+            quality: QualityPreset::Sharp,
+            ..base_config()
+        };
+        let status = EngineStatus {
+            preference: Default::default(),
+            active_source: EngineSource::SystemPath,
+            scrcpy_available: true,
+            adb_available: true,
+            scrcpy_version: None,
+            adb_version: None,
+            scrcpy_path: Some(path.clone()),
+            adb_path: None,
+            fallback_reason: None,
+            error_message: None,
+        };
+        let mut history = Diagnostics::default();
+        history.start(&config);
+        let failed = Ok(parse_adb_devices(&format!(
+            "abc device model:Example\n{target} offline"
+        )));
+        let reason = check_target(&failed, &target, false).unwrap_err();
+        history.fail(&classify(&reason), &reason, &target, &failed);
+        let live = Ok(parse_adb_devices(&format!("{target} device")));
+        let report = build_error_report(&history, status.clone(), &live, &base_config());
+        assert!(report.contains(
+            "Error: connection_stuck: Connection blocked or stuck. Try resetting the connection."
+        ));
+        assert!(report.contains("ADB devices at failure:\n<serial-redacted> device\n<serial-redacted> offline (selected)\nADB devices:\n<serial-redacted> device"));
+        let (attempts, logs) = report
+            .split_once("Attempts: ")
+            .unwrap()
+            .1
+            .split_once("\nLogs:\n")
+            .unwrap();
+        for section in [attempts, logs] {
+            assert!(section.contains("Pre-launch: Wi-Fi"));
+            assert!(section.contains("--max-size=1600"));
+        }
+        assert!(logs.contains("device offline"));
+        let mut rejected = Diagnostics::default();
+        let usb = base_config();
+        rejected.start(&usb);
+        let stderr = format!("adb devices failed: device offline {} {ip}:5555\n{path}\nC:\\Work\\Sensitive Name\\tool.exe\n[2001:db8::1]:5555", usb.serial.as_deref().unwrap());
+        let scan = Err(stderr);
+        let detail = check_target(&scan, usb.serial.as_deref().unwrap(), false).unwrap_err();
+        rejected.fail(
+            &classify(&detail),
+            &detail,
+            usb.serial.as_deref().unwrap(),
+            &scan,
+        );
+        let adb_report = build_error_report(&rejected, status, &live, &config);
+        assert!(adb_report.contains("Attempts: Pre-launch: USB"));
+        assert!(adb_report.contains("adb devices failed: device offline"));
+        for private in [
+            &ip,
+            "5555",
+            "abc",
+            "Example",
+            "DEV00123456",
+            "fixture",
+            "Private Folder",
+            "capture.mp4",
+            "Sensitive Name",
+            "tool.exe",
+            "2001:db8",
+        ] {
+            assert!(!report.contains(private) && !adb_report.contains(private));
         }
     }
 
@@ -1707,10 +1872,7 @@ mod tests {
 
     #[test]
     fn formats_timestamped_mkv_recording_filenames() {
-        assert_eq!(
-            format_recording_filename(0),
-            "mirandro-19700101-000000.mkv"
-        );
+        assert_eq!(format_recording_filename(0), "mirandro-19700101-000000.mkv");
         // 2026-12-15 12:34:56 UTC
         assert_eq!(
             format_recording_filename(1_797_338_096),
@@ -1837,9 +1999,7 @@ mod tests {
         assert!(!parsed.camera_flip);
         let args = build_scrcpy_args(&parsed).expect("builds camera args");
         assert!(args.iter().any(|a| a == "--no-audio"));
-        assert!(!args
-            .iter()
-            .any(|a| a.starts_with("--capture-orientation=")));
+        assert!(!args.iter().any(|a| a.starts_with("--capture-orientation=")));
     }
 
     #[test]

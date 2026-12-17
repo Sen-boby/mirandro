@@ -1,8 +1,9 @@
 use crate::adb::{
-    format_wifi_target, probe_tcp_blocking, split_host_port, validate_host_port, validate_serial,
-    TCP_PROBE_TIMEOUT,
+    format_wifi_target, probe_tcp_blocking, scan_devices, split_host_port, validate_host_port,
+    validate_serial, TCP_PROBE_TIMEOUT,
 };
-use crate::engine::EngineState;
+use crate::diagnostics::{classify, DeviceScan, Diagnostics, FriendlyError, ProcessLog};
+use crate::engine::{EngineSource, EngineState};
 use crate::process;
 use crate::telemetry::{TelemetryState, TelemetryTarget};
 use crate::tray;
@@ -21,7 +22,8 @@ pub const SESSION_EVENT_NAME: &str = "mirandro://session-state";
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
-const LIVE_FALLBACK_DELAY: Duration = Duration::from_millis(1500);
+const AUDIO_NOTICE: &str =
+    "Phone audio was turned off automatically because this device doesn't support it.";
 const DEFAULT_ADB_TCP_PORT: u16 = 5555;
 const ADB_SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
 const BRIGHTNESS_RESTORE_DELAY: Duration = Duration::from_millis(350);
@@ -107,9 +109,10 @@ pub struct MirrorConfig {
     pub record_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SessionSnapshot {
     pub status: SessionStatus,
+    pub friendly_error: Option<FriendlyError>,
     pub target: Option<String>,
     pub preset: Option<QualityPreset>,
     pub pid: Option<u32>,
@@ -123,6 +126,7 @@ impl SessionSnapshot {
     pub fn idle(message: Option<String>) -> Self {
         Self {
             status: SessionStatus::Idle,
+            friendly_error: None,
             target: None,
             preset: None,
             pid: None,
@@ -173,6 +177,7 @@ struct SessionStateInner {
 
 #[derive(Clone)]
 pub struct AppState {
+    diagnostics: Arc<Mutex<Diagnostics>>,
     inner: Arc<Mutex<SessionStateInner>>,
 }
 
@@ -185,7 +190,12 @@ impl AppState {
                 active: None,
                 last_config: None,
             })),
+            diagnostics: Default::default(),
         }
+    }
+
+    pub fn diagnostics(&self) -> std::sync::MutexGuard<'_, Diagnostics> {
+        self.diagnostics.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
@@ -568,22 +578,36 @@ pub(crate) fn parse_brightness_setting(raw: &str) -> Option<u32> {
     trimmed.parse::<u32>().ok()
 }
 
-fn read_system_setting_u32(engine: &EngineState, serial: &str, key: &str) -> Option<u32> {
+fn read_system_setting_u32(
+    engine: &EngineState,
+    serial: &str,
+    key: &str,
+    logs: &Mutex<ProcessLog>,
+) -> Option<u32> {
     let output = engine
         .run_adb(
             &["-s", serial, "shell", "settings", "get", "system", key],
             ADB_SETTINGS_TIMEOUT,
         )
         .ok()?;
+    for line in output.stdout.lines().chain(output.stderr.lines()) {
+        logs.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line, serial);
+    }
     if !output.success {
         return None;
     }
     parse_brightness_setting(&output.stdout)
 }
 
-fn capture_brightness_snapshot(engine: &EngineState, serial: &str) -> Option<BrightnessSnapshot> {
-    let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode");
-    let level = read_system_setting_u32(engine, serial, "screen_brightness");
+fn capture_brightness_snapshot(
+    engine: &EngineState,
+    serial: &str,
+    logs: &Mutex<ProcessLog>,
+) -> Option<BrightnessSnapshot> {
+    let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode", logs);
+    let level = read_system_setting_u32(engine, serial, "screen_brightness", logs);
     if mode.is_none() && level.is_none() {
         return None;
     }
@@ -628,8 +652,7 @@ fn take_brightness_restore(active: &ActiveSession) -> Option<BrightnessRestoreCo
 fn line_indicates_live(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.contains("INFO: Texture:")
-        || trimmed.contains("INFO: Renderer:")
-        || trimmed.contains("[server] INFO: Device:")
+        || extract_fps_line(trimmed).is_some()
         || trimmed.contains("INFO: Recording started")
 }
 
@@ -678,33 +701,113 @@ pub(crate) fn extract_error_line(line: &str) -> Option<String> {
     None
 }
 
+const FORWARD: &str = "--force-adb-forward";
+const MUTE: &str = "--no-audio";
+
+fn fallback(
+    args: &[String],
+    previous: &str,
+    code: Option<i32>,
+    live: bool,
+    log: &str,
+) -> Option<&'static str> {
+    if live
+        || !matches!(code, Some(c) if c != 0)
+        || previous == MUTE
+        || matches!(
+            classify(log).code,
+            "unauthorized" | "no_device" | "engine_blocked"
+        )
+    {
+        return None;
+    }
+    let text = log.to_ascii_lowercase();
+    let reverse = [
+        "adb reverse",
+        "adb ... reverse",
+        "reverse tunnel",
+        "reverse-tunnel",
+        "socket forward",
+        "socket-forward",
+        "forward socket",
+        "reverse port",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern));
+    if reverse && !args.iter().any(|arg| arg == FORWARD) {
+        return Some(FORWARD);
+    }
+    let audio_failure = text.lines().any(|line| {
+        line.contains("audio")
+            && [
+                "captur",
+                "forward",
+                "encod",
+                "audiorecord",
+                "audio record",
+                "audio stream",
+                "audio is",
+                "audio not",
+                "audio disabled",
+                "audio unsupported",
+            ]
+            .iter()
+            .any(|p| line.contains(p))
+            && [
+                "fail",
+                "error",
+                "exception",
+                "unsupported",
+                "not supported",
+                "not support",
+                "cannot",
+                "could not",
+                "disabled",
+                "denied",
+                "requires",
+                "unavailable",
+            ]
+            .iter()
+            .any(|p| line.contains(p))
+    });
+    (audio_failure && !args.iter().any(|arg| arg == MUTE)).then_some(MUTE)
+}
+
 fn spawn_output_watcher<R: Read + Send + 'static>(
     reader: R,
     app: AppHandle,
     saw_live: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
-) {
+    logs: Arc<Mutex<ProcessLog>>,
+    target: String,
+) -> std::sync::mpsc::Receiver<()> {
+    let (done, drained) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let buffered = BufReader::new(reader);
-        for line_result in buffered.lines() {
-            let Ok(line) = line_result else {
-                break;
-            };
-            if line_indicates_live(&line) {
+        let mut reader = BufReader::new(reader);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            // Bound allocation even if a subprocess never writes a newline.
+            match reader.by_ref().take(8192).read_until(b'\n', &mut bytes) {
+                Err(_) | Ok(0) => break,
+                Ok(_) => {}
+            }
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end();
+            logs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(line, &target);
+            if line_indicates_live(line) {
                 saw_live.store(true, Ordering::SeqCst);
             }
-            if let Some(fps) = extract_fps_line(&line) {
+            if let Some(fps) = extract_fps_line(line) {
                 if let Some(telemetry) = app.try_state::<TelemetryState>() {
                     telemetry.update_live_fps(&app, Some(fps));
                 }
             }
-            if let Some(err_detail) = extract_error_line(&line) {
-                if let Ok(mut guard) = last_error.lock() {
-                    *guard = Some(err_detail);
-                }
-            }
         }
+        let _ = done.send(());
     });
+    drained
 }
 
 fn emit_snapshot(app: &AppHandle, state: &AppState, snapshot: &SessionSnapshot) {
@@ -722,8 +825,10 @@ fn fail_session(
     state: &AppState,
     app: &AppHandle,
     session_id: u64,
-    message: String,
+    error: FriendlyError,
     code: Option<i32>,
+    reason: &str,
+    scan: &DeviceScan,
 ) {
     let emitted = {
         let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -734,13 +839,28 @@ fn fail_session(
         if !is_current {
             return;
         }
+        let target = guard.snapshot.target.as_deref().unwrap_or_default();
+        let error = if matches!(error.code, "unknown" | "no_device")
+            && selected_state(scan, target) == Some("offline")
+        {
+            classify("device offline")
+        } else {
+            error
+        };
+        state.diagnostics().fail(&error, reason, target, scan);
+        let display = if guard.snapshot.status == SessionStatus::Live && code == Some(2) {
+            "Device disconnected while mirroring."
+        } else {
+            error.message
+        };
         guard.active = None;
         guard.snapshot = SessionSnapshot {
             status: SessionStatus::Error,
+            friendly_error: Some(error),
             target: guard.snapshot.target.clone(),
             preset: guard.snapshot.preset,
             pid: None,
-            message: Some(message),
+            message: Some(display.into()),
             exit_code: code,
             recording_path: guard.snapshot.recording_path.clone(),
             is_recording: false,
@@ -776,6 +896,7 @@ fn finish_session_idle(
         guard.active = None;
         guard.snapshot = SessionSnapshot {
             status: SessionStatus::Idle,
+            friendly_error: None,
             target: None,
             preset: None,
             pid: None,
@@ -930,6 +1051,7 @@ fn stop_active_session_blocking(state: &AppState, app: Option<&AppHandle>) -> Se
                 guard.active = None;
                 guard.snapshot = SessionSnapshot {
                     status: SessionStatus::Idle,
+                    friendly_error: None,
                     target: None,
                     preset: None,
                     pid: None,
@@ -963,12 +1085,35 @@ pub fn stop_mirror_blocking(state: &AppState, app: &AppHandle) -> SessionSnapsho
     stop_active_session_blocking(state, Some(app))
 }
 
+fn selected_state<'a>(scan: &'a DeviceScan, target: &str) -> Option<&'a str> {
+    scan.as_ref()
+        .ok()?
+        .iter()
+        .find(|d| d.serial == target)
+        .map(|d| d.state.as_str())
+}
+
+fn check_target(scan: &DeviceScan, target: &str, direct_wifi: bool) -> Result<(), String> {
+    if let Err(reason) = scan {
+        return Err(reason.clone());
+    }
+    match selected_state(scan, target) {
+        Some("device") => Ok(()),
+        Some("offline") => Err("Selected device offline".into()),
+        Some("unauthorized") => Err("Selected device unauthorized".into()),
+        // With --tcpip, scrcpy can establish a new connection itself.
+        None if direct_wifi => Ok(()),
+        None => Err("Selected device not found".into()),
+        Some(_) => Err("No authorized device available for mirroring".into()),
+    }
+}
+
 fn run_session_worker(
     app: AppHandle,
     state: AppState,
     engine: EngineState,
     active: Arc<ActiveSession>,
-    spec: LaunchSpec,
+    mut spec: LaunchSpec,
 ) {
     let session_id = active.session_id;
 
@@ -976,7 +1121,27 @@ fn run_session_worker(
         return;
     }
 
+    state.diagnostics().attempt("Checking ADB devices");
+    let scan = scan_devices(&engine);
+    if active.stop_requested.load(Ordering::SeqCst) {
+        return;
+    }
+    let direct_wifi = spec.args.iter().any(|arg| arg.starts_with("--tcpip="));
+    if let Err(reason) = check_target(&scan, &spec.target_label, direct_wifi) {
+        fail_session(
+            &state,
+            &app,
+            session_id,
+            classify(&reason),
+            None,
+            &reason,
+            &scan,
+        );
+        return;
+    }
+
     if let Some((host, port)) = spec.tcp_probe_target {
+        state.diagnostics().attempt("Wi-Fi TCP check");
         update_active_snapshot(&state, &app, session_id, |snap| {
             snap.message = Some("Checking TCP reachability...".to_string());
         });
@@ -986,7 +1151,15 @@ fn run_session_worker(
             return;
         }
         if !probe.reachable {
-            fail_session(&state, &app, session_id, probe.message, None);
+            fail_session(
+                &state,
+                &app,
+                session_id,
+                classify("Connection failed"),
+                None,
+                &format!("TCP check failed ({:?}): {}", probe.status, probe.message),
+                &scan_devices(&engine),
+            );
             return;
         }
     }
@@ -995,9 +1168,11 @@ fn run_session_worker(
         return;
     }
 
+    let mut attempt = "normal";
+    let mut logs = Arc::new(Mutex::new(ProcessLog::new(state.diagnostics.clone())));
     if !spec.mirror_mode.is_camera() && spec.turn_screen_off {
         if let Some(serial) = spec.telemetry_target.adb_serial.as_deref() {
-            if let Some(snapshot) = capture_brightness_snapshot(&engine, serial) {
+            if let Some(snapshot) = capture_brightness_snapshot(&engine, serial, &logs) {
                 let mut guard = active
                     .brightness_restore
                     .lock()
@@ -1016,168 +1191,195 @@ fn run_session_worker(
         return;
     }
 
-    let mut child = match engine.spawn_scrcpy(&spec.args) {
-        Ok(child) => child,
-        Err(msg) => {
-            let _ = take_brightness_restore(&active);
-            fail_session(&state, &app, session_id, msg, None);
-            return;
-        }
-    };
-
-    let child_pid = child.id();
-    let saw_live = Arc::new(AtomicBool::new(false));
-    let last_error = Arc::new(Mutex::new(None::<String>));
-
-    if let Some(stdout) = child.stdout.take() {
-        spawn_output_watcher(
-            stdout,
-            app.clone(),
-            Arc::clone(&saw_live),
-            Arc::clone(&last_error),
-        );
-    }
-    if let Some(stderr) = child.stderr.take() {
-        spawn_output_watcher(
-            stderr,
-            app.clone(),
-            Arc::clone(&saw_live),
-            Arc::clone(&last_error),
-        );
-    }
-
-    {
-        let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(child);
-    }
-
-    // Handle cancellation that arrived while `spawn_long_lived` was executing.
-    if active.stop_requested.load(Ordering::SeqCst) {
-        terminate_child_slot_gracefully(&active.child);
-        finish_session_idle(
-            &state,
-            &app,
-            session_id,
-            "Mirror session stopped.".to_string(),
-            None,
-        );
-        if let Some(ctx) = take_brightness_restore(&active) {
-            restore_brightness_blocking(ctx);
-        }
-        return;
-    }
-
-    update_active_snapshot(&state, &app, session_id, |snap| {
-        snap.pid = Some(child_pid);
-        snap.message = Some("Connecting to device...".to_string());
-    });
-
-    let started_at = Instant::now();
-    let mut promoted_to_live = false;
-
-    loop {
+    'attempt: loop {
         if active.stop_requested.load(Ordering::SeqCst) {
-            // `stop_mirror` owns graceful shutdown, reaping, and final Idle event emission.
             return;
         }
-
-        let exit_outcome = {
+        state.diagnostics().attempt(attempt);
+        let status = engine.active_status();
+        let bundled = status.active_source == EngineSource::Bundled;
+        let (child_pid, stdout, stderr) = {
             let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(child) = slot.as_mut() else {
-                return;
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    slot.take();
-                    Some(Ok(status))
-                }
-                Ok(None) => None,
-                Err(err) => {
-                    slot.take();
-                    Some(Err(err))
-                }
-            }
-        };
-
-        if let Some(outcome) = exit_outcome {
             if active.stop_requested.load(Ordering::SeqCst) {
                 return;
             }
-            // Brief grace window so stdout/stderr drainer threads capture the final ERROR line.
-            thread::sleep(Duration::from_millis(60));
-            let captured_error = last_error.lock().ok().and_then(|guard| guard.clone());
-
-            match outcome {
-                Ok(status) => {
-                    let code = status.code();
-                    if status.success() {
-                        finish_session_idle(
-                            &state,
-                            &app,
-                            session_id,
-                            "Mirror session ended.".to_string(),
-                            code,
-                        );
-                    } else if code == Some(2) {
-                        let msg = match captured_error {
-                            Some(detail) => format!("Device disconnected ({detail})."),
-                            None => "Device disconnected while mirroring.".to_string(),
-                        };
-                        fail_session(&state, &app, session_id, msg, code);
-                    } else {
-                        let msg = captured_error.unwrap_or_else(|| match code {
-                            Some(c) => format!("scrcpy exited with status {c}."),
-                            None => "scrcpy terminated unexpectedly.".to_string(),
-                        });
-                        fail_session(&state, &app, session_id, msg, code);
-                    }
+            match engine.spawn_scrcpy(&spec.args) {
+                Ok(child) => {
+                    let child = slot.insert(child);
+                    (child.id(), child.stdout.take(), child.stderr.take())
                 }
-                Err(err) => {
+                Err(msg) => {
+                    drop(slot);
+                    let reason = if bundled {
+                        "Bundled"
+                    } else {
+                        status.fallback_reason.as_deref().unwrap_or_default()
+                    };
+                    let detail = format!("{reason} {msg}");
+                    let scan = scan_devices(&engine);
+                    if let Some(ctx) = take_brightness_restore(&active) {
+                        restore_brightness_blocking(ctx);
+                    }
                     fail_session(
                         &state,
                         &app,
                         session_id,
-                        format!("Lost track of scrcpy process: {err}"),
+                        classify(&detail),
                         None,
+                        &detail,
+                        &scan,
                     );
+                    return;
                 }
             }
-            if let Some(ctx) = take_brightness_restore(&active) {
-                restore_brightness_blocking(ctx);
-            }
+        };
+        let saw_live = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        if let Some(stdout) = stdout {
+            readers.push(spawn_output_watcher(
+                stdout,
+                app.clone(),
+                saw_live.clone(),
+                logs.clone(),
+                spec.target_label.clone(),
+            ));
+        }
+        if let Some(stderr) = stderr {
+            readers.push(spawn_output_watcher(
+                stderr,
+                app.clone(),
+                saw_live.clone(),
+                logs.clone(),
+                spec.target_label.clone(),
+            ));
+        }
+
+        if active.stop_requested.load(Ordering::SeqCst) {
             return;
         }
+        update_active_snapshot(&state, &app, session_id, |snap| {
+            snap.pid = Some(child_pid);
+            snap.message = Some("Connecting to device...".to_string());
+        });
 
-        if !promoted_to_live
-            && (saw_live.load(Ordering::SeqCst) || started_at.elapsed() >= LIVE_FALLBACK_DELAY)
-        {
-            promoted_to_live = true;
-            update_active_snapshot(&state, &app, session_id, |snap| {
-                if snap.status == SessionStatus::Connecting {
-                    snap.status = SessionStatus::Live;
-                    snap.message = Some(match (spec.mirror_mode, snap.is_recording) {
-                        (MirrorMode::CameraFront, true) => {
-                            "Front camera mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::CameraFront, false) => {
-                            "Front camera mirroring active.".to_string()
-                        }
-                        (MirrorMode::CameraBack, true) => {
-                            "Back camera mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::CameraBack, false) => {
-                            "Back camera mirroring active.".to_string()
-                        }
-                        (MirrorMode::Display, true) => {
-                            "Mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::Display, false) => "Mirroring active.".to_string(),
-                    });
+        let mut promoted_to_live = false;
+
+        loop {
+            if active.stop_requested.load(Ordering::SeqCst) {
+                // `stop_mirror` owns graceful shutdown, reaping, and final Idle event emission.
+                return;
+            }
+
+            let exit_outcome = {
+                let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(child) = slot.as_mut() else {
+                    return;
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        slot.take();
+                        Some(Ok(status))
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        slot.take();
+                        Some(Err(err))
+                    }
                 }
-            });
-        }
+            };
 
-        thread::sleep(MONITOR_POLL_INTERVAL);
+            if let Some(outcome) = exit_outcome {
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                for reader in readers {
+                    let _ = reader.recv_timeout(Duration::from_millis(250));
+                }
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                let code = outcome.as_ref().ok().and_then(|s| s.code());
+                let (mut detail, terminal) = {
+                    let guard = logs.lock().unwrap_or_else(|e| e.into_inner());
+                    (guard.tail(40), guard.terminal_error())
+                };
+                if detail.is_empty() {
+                    detail = "scrcpy exited unexpectedly".into();
+                }
+                if bundled {
+                    detail.insert_str(0, "Bundled engine\n");
+                }
+                let retry = fallback(
+                    &spec.args,
+                    attempt,
+                    code,
+                    saw_live.load(Ordering::SeqCst),
+                    &detail,
+                );
+                if let Some(flag) = retry.filter(|_| terminal.is_none()) {
+                    spec.args.push(flag.into());
+                    attempt = flag;
+                    logs = Arc::new(Mutex::new(ProcessLog::new(state.diagnostics.clone())));
+                    if flag == MUTE {
+                        let _ = app.emit("mirandro://session-notice", AUDIO_NOTICE);
+                    }
+                    continue 'attempt;
+                }
+                let failure_scan = (code != Some(0)).then(|| scan_devices(&engine));
+                if let Some(ctx) = take_brightness_restore(&active) {
+                    restore_brightness_blocking(ctx);
+                }
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(scan) = failure_scan {
+                    let reason = match outcome {
+                        Ok(status) => format!("scrcpy exited: {status}"),
+                        Err(err) => format!("Could not wait for scrcpy: {err}"),
+                    };
+                    let error = terminal.unwrap_or_else(|| classify(&detail));
+                    fail_session(&state, &app, session_id, error, code, &reason, &scan);
+                } else {
+                    finish_session_idle(
+                        &state,
+                        &app,
+                        session_id,
+                        "Mirror session ended.".into(),
+                        code,
+                    );
+                }
+                return;
+            }
+
+            if !promoted_to_live && saw_live.load(Ordering::SeqCst) {
+                promoted_to_live = true;
+                update_active_snapshot(&state, &app, session_id, |snap| {
+                    if snap.status == SessionStatus::Connecting {
+                        snap.status = SessionStatus::Live;
+                        snap.message = Some(match (spec.mirror_mode, snap.is_recording) {
+                            (MirrorMode::CameraFront, true) => {
+                                "Front camera mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::CameraFront, false) => {
+                                "Front camera mirroring active.".to_string()
+                            }
+                            (MirrorMode::CameraBack, true) => {
+                                "Back camera mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::CameraBack, false) => {
+                                "Back camera mirroring active.".to_string()
+                            }
+                            (MirrorMode::Display, true) => {
+                                "Mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::Display, false) => "Mirroring active.".to_string(),
+                        });
+                    }
+                });
+            }
+
+            thread::sleep(MONITOR_POLL_INTERVAL);
+        }
     }
 }
 
@@ -1185,8 +1387,24 @@ pub fn start_mirror_with_config(
     app: &AppHandle,
     state: &AppState,
     config: MirrorConfig,
-) -> Result<SessionSnapshot, String> {
-    let spec = build_launch_spec(app, &config)?;
+) -> Result<SessionSnapshot, FriendlyError> {
+    state.diagnostics().start(&config);
+    let worker_engine = app
+        .try_state::<EngineState>()
+        .map(|s| s.inner().clone())
+        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
+    let reject = |reason: String| {
+        let scan = scan_devices(&worker_engine);
+        let target = config
+            .serial
+            .as_deref()
+            .or(config.wifi_host.as_deref())
+            .unwrap_or_default();
+        let error = classify(&reason);
+        state.diagnostics().fail(&error, &reason, target, &scan);
+        error
+    };
+    let spec = build_launch_spec(app, &config).map_err(reject)?;
 
     // Preserve user intent for tray restarts while clearing one-shot generated filenames.
     let mut stored_config = config.clone();
@@ -1202,10 +1420,10 @@ pub fn start_mirror_with_config(
                 SessionStatus::Connecting | SessionStatus::Live
             )
         {
-            return Err(
-                "A mirror session is already active. Stop it before starting a new one."
-                    .to_string(),
-            );
+            drop(guard);
+            return Err(reject(
+                "A mirror session is already active. Stop it before starting a new one.".into(),
+            ));
         }
 
         guard.next_session_id = guard.next_session_id.wrapping_add(1).max(1);
@@ -1220,6 +1438,7 @@ pub fn start_mirror_with_config(
         let is_recording = spec.recording_path.is_some();
         let snapshot = SessionSnapshot {
             status: SessionStatus::Connecting,
+            friendly_error: None,
             target: Some(spec.target_label.clone()),
             preset: Some(config.quality),
             pid: None,
@@ -1246,10 +1465,6 @@ pub fn start_mirror_with_config(
 
     let worker_state = state.clone();
     let worker_app = app.clone();
-    let worker_engine = app
-        .try_state::<EngineState>()
-        .map(|s| s.inner().clone())
-        .unwrap_or_else(|| EngineState::with_resource_dir(app.path().resource_dir().ok()));
     thread::spawn(move || {
         run_session_worker(worker_app, worker_state, worker_engine, active, spec);
     });
@@ -1275,13 +1490,20 @@ pub async fn start_mirror(
     app: AppHandle,
     state: State<'_, AppState>,
     config: MirrorConfig,
-) -> Result<SessionSnapshot, String> {
+) -> Result<SessionSnapshot, FriendlyError> {
     let worker_state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         start_mirror_with_config(&app, &worker_state, config)
     })
     .await
-    .map_err(|err| format!("Failed to start mirror session: {err}"))?
+    .map_err(|_| {
+        let reason = "Mirror startup worker failed";
+        let error = classify(reason);
+        state
+            .diagnostics()
+            .fail(&error, reason, "", &Err(reason.into()));
+        error
+    })?
 }
 
 #[tauri::command]
@@ -1322,6 +1544,114 @@ mod tests {
             record_enabled: false,
             record_dir: None,
             record_path: None,
+        }
+    }
+
+    #[test]
+    fn checks_the_selected_device_before_launch() {
+        use super::{check_target, classify};
+        let scan = Ok(crate::adb::parse_adb_devices(
+            "ready device\nstale offline\nlocked unauthorized",
+        ));
+        assert!(check_target(&scan, "ready", false).is_ok());
+        assert!(check_target(&scan, "new", true).is_ok());
+        for (target, code) in [
+            ("stale", "connection_stuck"),
+            ("locked", "unauthorized"),
+            ("missing", "no_device"),
+        ] {
+            let reason = check_target(&scan, target, false).unwrap_err();
+            assert_eq!(classify(&reason).code, code);
+        }
+        let error = classify(&check_target(&scan, "stale", true).unwrap_err());
+        assert_eq!(
+            error.message,
+            "Connection blocked or stuck. Try resetting the connection."
+        );
+        assert_eq!(error.primary_action, "reset_connection");
+        assert!(error.can_copy_report);
+    }
+
+    #[test]
+    fn early_failure_report_preserves_offline_snapshot_after_reconnect() {
+        use super::{check_target, classify, Diagnostics};
+        use crate::adb::parse_adb_devices;
+        use crate::diagnostics::build_error_report;
+        use crate::engine::{EngineSource, EngineStatus};
+        let ip = [203, 0, 113, 42].map(|n| n.to_string()).join(".");
+        let target = format!("{ip}:5555");
+        let path = ["", "home", "fixture", "Private Folder", "capture.mp4"].join("/");
+        let config = MirrorConfig {
+            serial: Some(target.clone()),
+            record_path: Some(path.clone()),
+            quality: QualityPreset::Sharp,
+            ..base_config()
+        };
+        let status = EngineStatus {
+            preference: Default::default(),
+            active_source: EngineSource::SystemPath,
+            scrcpy_available: true,
+            adb_available: true,
+            scrcpy_version: None,
+            adb_version: None,
+            scrcpy_path: Some(path.clone()),
+            adb_path: None,
+            fallback_reason: None,
+            error_message: None,
+        };
+        let mut history = Diagnostics::default();
+        history.start(&config);
+        let failed = Ok(parse_adb_devices(&format!(
+            "abc device model:Example\n{target} offline"
+        )));
+        let reason = check_target(&failed, &target, false).unwrap_err();
+        history.fail(&classify(&reason), &reason, &target, &failed);
+        let live = Ok(parse_adb_devices(&format!("{target} device")));
+        let report = build_error_report(&history, status.clone(), &live, &base_config());
+        assert!(report.contains(
+            "Error: connection_stuck: Connection blocked or stuck. Try resetting the connection."
+        ));
+        assert!(report.contains("ADB devices at failure:\n<serial-redacted> device\n<serial-redacted> offline (selected)\nADB devices:\n<serial-redacted> device"));
+        let (attempts, logs) = report
+            .split_once("Attempts: ")
+            .unwrap()
+            .1
+            .split_once("\nLogs:\n")
+            .unwrap();
+        for section in [attempts, logs] {
+            assert!(section.contains("Pre-launch: Wi-Fi"));
+            assert!(section.contains("--max-size=1600"));
+        }
+        assert!(logs.contains("device offline"));
+        let mut rejected = Diagnostics::default();
+        let usb = base_config();
+        rejected.start(&usb);
+        let stderr = format!("adb devices failed: device offline {} {ip}:5555\n{path}\nC:\\Work\\Sensitive Name\\tool.exe\n[2001:db8::1]:5555", usb.serial.as_deref().unwrap());
+        let scan = Err(stderr);
+        let detail = check_target(&scan, usb.serial.as_deref().unwrap(), false).unwrap_err();
+        rejected.fail(
+            &classify(&detail),
+            &detail,
+            usb.serial.as_deref().unwrap(),
+            &scan,
+        );
+        let adb_report = build_error_report(&rejected, status, &live, &config);
+        assert!(adb_report.contains("Attempts: Pre-launch: USB"));
+        assert!(adb_report.contains("adb devices failed: device offline"));
+        for private in [
+            &ip,
+            "5555",
+            "abc",
+            "Example",
+            "DEV00123456",
+            "fixture",
+            "Private Folder",
+            "capture.mp4",
+            "Sensitive Name",
+            "tool.exe",
+            "2001:db8",
+        ] {
+            assert!(!report.contains(private) && !adb_report.contains(private));
         }
     }
 
@@ -1542,10 +1872,7 @@ mod tests {
 
     #[test]
     fn formats_timestamped_mkv_recording_filenames() {
-        assert_eq!(
-            format_recording_filename(0),
-            "mirandro-19700101-000000.mkv"
-        );
+        assert_eq!(format_recording_filename(0), "mirandro-19700101-000000.mkv");
         // 2026-12-15 12:34:56 UTC
         assert_eq!(
             format_recording_filename(1_797_338_096),
@@ -1555,9 +1882,9 @@ mod tests {
 
     #[test]
     fn detects_scrcpy_live_fps_and_error_log_lines() {
-        assert!(line_indicates_live("INFO: Renderer: metal"));
+        assert!(!line_indicates_live("INFO: Renderer: metal"));
         assert!(line_indicates_live("INFO: Texture: 1080x2400"));
-        assert!(line_indicates_live(
+        assert!(!line_indicates_live(
             "[server] INFO: Device: [Demo] Demo Phone (Android 14)"
         ));
         assert!(!line_indicates_live("INFO: ADB device found:"));
@@ -1672,9 +1999,7 @@ mod tests {
         assert!(!parsed.camera_flip);
         let args = build_scrcpy_args(&parsed).expect("builds camera args");
         assert!(args.iter().any(|a| a == "--no-audio"));
-        assert!(!args
-            .iter()
-            .any(|a| a.starts_with("--capture-orientation=")));
+        assert!(!args.iter().any(|a| a.starts_with("--capture-orientation=")));
     }
 
     #[test]
@@ -1772,5 +2097,69 @@ mod tests {
         assert_eq!(parse_brightness_setting("120.5"), None);
         assert_eq!(parse_brightness_setting("+120"), None);
         assert_eq!(parse_brightness_setting("Error: Setting not found"), None);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn forward_then_mute_is_bounded_and_retains_options() {
+        let mut args = vec!["--stay-awake".into()];
+        let reverse = "ERROR: adb reverse failed";
+        let audio = "[server] ERROR: Audio encoder not supported";
+        assert_eq!(
+            fallback(&args, "normal", Some(1), false, reverse),
+            Some(FORWARD)
+        );
+        args.push(FORWARD.into());
+        assert_eq!(fallback(&args, FORWARD, Some(1), false, reverse), None);
+        assert_eq!(fallback(&args, FORWARD, Some(1), false, audio), Some(MUTE));
+        args.push(MUTE.into());
+        assert_eq!(fallback(&args, MUTE, Some(1), false, audio), None);
+        assert_eq!(args, ["--stay-awake", FORWARD, MUTE]);
+    }
+
+    #[test]
+    fn audio_can_skip_forward_and_respects_existing_mute() {
+        for log in [
+            "Audio capture failed",
+            "Audio forwarding disabled: requires Android 11",
+            "Audio encoder unsupported",
+        ] {
+            assert_eq!(fallback(&[], "normal", Some(1), false, log), Some(MUTE));
+            assert_eq!(
+                fallback(&[MUTE.into()], "normal", Some(1), false, log),
+                None
+            );
+        }
+        assert_eq!(
+            fallback(&[MUTE.into()], MUTE, Some(1), false, "adb reverse failed"),
+            None
+        );
+    }
+
+    #[test]
+    fn never_retries_close_live_or_terminal_errors() {
+        let log = "reverse tunnel failed";
+        for (code, live) in [(Some(0), false), (None, false), (Some(1), true)] {
+            assert_eq!(fallback(&[], "normal", code, live, log), None);
+        }
+        for reason in [
+            "unauthorized",
+            "no devices",
+            "scrcpy-server missing",
+            "os error 225",
+        ] {
+            assert_eq!(
+                fallback(&[], "normal", Some(1), false, &format!("{log}\n{reason}")),
+                None
+            );
+        }
+        assert_eq!(
+            fallback(&[], "normal", Some(1), false, "unrelated error"),
+            None
+        );
     }
 }

@@ -94,7 +94,26 @@ export interface MirrorConfig {
   record_path: string | null;
 }
 
+export type RecoveryAction = 'retry' | 'reset_connection' | 'setup_guide' | 'how_to_fix';
+
+export interface FriendlyError {
+  code: string;
+  message: string;
+  primary_action: RecoveryAction;
+  secondary_action: RecoveryAction | null;
+  can_copy_report: boolean;
+}
+
+export interface ResetResult {
+  success: boolean;
+  devices: AdbDevice[];
+  error: FriendlyError | null;
+}
+
+export type SessionNotice = string;
+
 export interface SessionSnapshot {
+  friendly_error: FriendlyError | null;
   status: SessionStatus;
   target: string | null;
   preset: QualityPreset | null;

@@ -1685,14 +1685,17 @@ dependencies = [
 
 [[package]]
 name = "mirandro"
-version = "2.0.0-beta.3"
+version = "2.0.0-beta.4"
 dependencies = [
  "libc",
+ "regex",
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
+ "tokio",
 ]
 
 [[package]]

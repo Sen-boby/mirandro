@@ -1,5 +1,7 @@
 <script lang="ts">
   const paths = {
+    cable: 'M9 3v4m6-4v4M6 7h12v3a6 6 0 0 1-12 0zM12 16v5',
+    debug: 'M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16',
     search: 'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',
     upload: 'M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5',
     apps: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',

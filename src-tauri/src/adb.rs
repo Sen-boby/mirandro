@@ -153,7 +153,7 @@ pub fn split_host_port(value: &str) -> Option<(String, u16)> {
     Some((host.to_string(), port))
 }
 
-fn looks_like_wifi_serial(serial: &str) -> bool {
+pub(crate) fn looks_like_wifi_serial(serial: &str) -> bool {
     if serial.contains("._adb-tls-connect._tcp") || serial.contains("._adb._tcp") {
         return true;
     }
@@ -711,28 +711,113 @@ fn read_device_brightness_blocking(
     })
 }
 
+pub(crate) fn scan_devices(engine_state: &EngineState) -> Result<Vec<AdbDevice>, String> {
+    let output = engine_state.run_adb(&["devices", "-l"], ADB_LIST_TIMEOUT)?;
+
+    if !output.success {
+        let details = combined_output(&output);
+        return Err(if details.is_empty() {
+            match output.status_code {
+                Some(code) => format!("adb devices failed (exit code {code})."),
+                None => "adb devices failed.".to_string(),
+            }
+        } else {
+            format!("adb devices failed: {details}")
+        });
+    }
+
+    Ok(parse_adb_devices(&output.stdout))
+}
+
+#[derive(Serialize)]
+pub struct ResetResult {
+    success: bool,
+    devices: Vec<AdbDevice>,
+    error: Option<crate::diagnostics::FriendlyError>,
+}
+
+fn reset_step(engine: &EngineState, command: &str) -> Result<(), String> {
+    let output = engine.run_adb(&[command], ADB_LIST_TIMEOUT)?;
+    let detail = combined_output(&output).to_ascii_lowercase();
+    if output.success
+        || (command == "kill-server"
+            && [
+                "not running",
+                "connection refused",
+                "actively refused",
+                "10061",
+            ]
+            .iter()
+            .any(|reason| detail.contains(reason)))
+    {
+        Ok(())
+    } else {
+        Err(format!("adb {command} failed: {detail}"))
+    }
+}
+
+#[tauri::command]
+pub async fn reset_adb_connection(
+    engine: State<'_, EngineState>,
+    state: State<'_, crate::session::AppState>,
+) -> Result<ResetResult, crate::diagnostics::FriendlyError> {
+    use crate::diagnostics::classify;
+    state.diagnostics().attempt("Reset connection");
+    let failed = |reason: String| {
+        let error = classify(&reason);
+        state
+            .diagnostics()
+            .fail(&error, &reason, "", &Err(reason.clone()));
+        error
+    };
+    let worker = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || reset_step(&worker, "kill-server"))
+        .await
+        .unwrap_or_else(|_| Err("ADB server stop failed".into()))
+        .map_err(failed)?;
+    tokio::time::sleep(Duration::from_millis(1000)).await;
+    let worker = engine.inner().clone();
+    let devices = tauri::async_runtime::spawn_blocking(move || {
+        reset_step(&worker, "start-server")?;
+        scan_devices(&worker)
+    })
+    .await
+    .unwrap_or_else(|_| Err("ADB server restart failed".into()))
+    .map_err(failed)?;
+    let error = if devices.iter().any(|d| d.state == "device") {
+        None
+    } else if devices.is_empty() {
+        Some(classify("no devices"))
+    } else {
+        Some(classify(
+            &devices
+                .iter()
+                .map(|d| d.state.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ))
+    };
+    if let Some(error) = &error {
+        state.diagnostics().fail(
+            error,
+            "No ready device after reset",
+            "",
+            &Ok(devices.clone()),
+        );
+    }
+    Ok(ResetResult {
+        success: true,
+        devices,
+        error,
+    })
+}
+
 #[tauri::command]
 pub async fn list_devices(engine: State<'_, EngineState>) -> Result<Vec<AdbDevice>, String> {
     let engine_state = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let output = engine_state.run_adb(&["devices", "-l"], ADB_LIST_TIMEOUT)?;
-
-        if !output.success {
-            let details = combined_output(&output);
-            return Err(if details.is_empty() {
-                match output.status_code {
-                    Some(code) => format!("adb devices failed (exit code {code})."),
-                    None => "adb devices failed.".to_string(),
-                }
-            } else {
-                format!("adb devices failed: {details}")
-            });
-        }
-
-        Ok(parse_adb_devices(&output.stdout))
-    })
-    .await
-    .map_err(|err| format!("Failed to list ADB devices: {err}"))?
+    tauri::async_runtime::spawn_blocking(move || scan_devices(&engine_state))
+        .await
+        .map_err(|err| format!("Failed to list ADB devices: {err}"))?
 }
 
 #[tauri::command]

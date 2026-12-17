@@ -239,6 +239,7 @@ mod tests {
 
         let live = SessionSnapshot {
             status: SessionStatus::Live,
+            friendly_error: None,
             target: Some("DEV00123456".to_string()),
             preset: Some(QualityPreset::Balanced),
             pid: Some(4242),

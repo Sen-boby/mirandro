@@ -484,6 +484,10 @@ impl<L: ResourceLocator, P: BinaryProbe> EngineRuntime<L, P> {
     ) -> Result<Child, String> {
         let borrowed: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
         let spec = self.prepare_scrcpy(status, &borrowed)?;
+        // Recheck even when a previously working engine is cached.
+        if status.active_source == EngineSource::Bundled {
+            verify_server(&spec.program.with_file_name("scrcpy-server"))?;
+        }
         spawn_long_lived_spec(&spec).map_err(|err| {
             if err.kind() == std::io::ErrorKind::NotFound {
                 format!(
@@ -507,6 +511,34 @@ impl OsResourceLocator {
     pub fn new(resource_dir: Option<PathBuf>) -> Self {
         Self { resource_dir }
     }
+}
+
+// Android server shared by the v5.1 archives. Update with engine-manifest.json.
+fn verify_server(path: &Path) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    const EXPECTED: [u8; 32] = [
+        0x7a, 0xdb, 0x82, 0xc9, 0x63, 0x4e, 0x1, 0x5d, 0xf3, 0xb3, 0x4d, 0x7e, 0xef, 0x44, 0xa2,
+        0xa0, 0xfd, 0xe4, 0xcd, 0x2a, 0x5d, 0x30, 0x2a, 0x88, 0x6e, 0x43, 0x8e, 0x47, 0xf1, 0x5c,
+        0x17, 0x39,
+    ];
+    let mut file = std::fs::File::open(path)
+        .map_err(|err| format!("Bundled scrcpy-server missing or inaccessible: {err}"))?;
+    let mut hash = Sha256::new();
+    let mut buf = [0; 8192];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| format!("Cannot read bundled scrcpy-server: {err}"))?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+    }
+    if hash.finalize()[..] != EXPECTED {
+        return Err("Bundled scrcpy-server integrity check failed.".into());
+    }
+    Ok(())
 }
 
 impl ResourceLocator for OsResourceLocator {
@@ -1465,5 +1497,19 @@ mod tests {
         assert_eq!(super::load_engine_preference(&dir), EnginePreference::Auto);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod integrity_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_missing_and_invalid_server_before_launch() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for path in [root.join("Cargo.toml"), root.join("Cargo.toml").join("scrcpy-server")] {
+            let error = verify_server(&path).unwrap_err();
+            assert_eq!(crate::diagnostics::classify(&error).code, "engine_blocked");
+        }
     }
 }

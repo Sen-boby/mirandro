@@ -2,7 +2,8 @@ use crate::adb::{
     format_wifi_target, probe_tcp_blocking, split_host_port, validate_host_port, validate_serial,
     TCP_PROBE_TIMEOUT,
 };
-use crate::engine::EngineState;
+use crate::diagnostics::{classify, Diagnostics, FriendlyError};
+use crate::engine::{EngineSource, EngineState};
 use crate::process;
 use crate::telemetry::{TelemetryState, TelemetryTarget};
 use crate::tray;
@@ -21,7 +22,8 @@ pub const SESSION_EVENT_NAME: &str = "mirandro://session-state";
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const STOP_POLL_INTERVAL: Duration = Duration::from_millis(40);
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(3);
-const LIVE_FALLBACK_DELAY: Duration = Duration::from_millis(1500);
+const AUDIO_NOTICE: &str =
+    "Phone audio was turned off automatically because this device doesn't support it.";
 const DEFAULT_ADB_TCP_PORT: u16 = 5555;
 const ADB_SETTINGS_TIMEOUT: Duration = Duration::from_secs(3);
 const BRIGHTNESS_RESTORE_DELAY: Duration = Duration::from_millis(350);
@@ -107,9 +109,10 @@ pub struct MirrorConfig {
     pub record_path: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct SessionSnapshot {
     pub status: SessionStatus,
+    pub friendly_error: Option<FriendlyError>,
     pub target: Option<String>,
     pub preset: Option<QualityPreset>,
     pub pid: Option<u32>,
@@ -123,6 +126,7 @@ impl SessionSnapshot {
     pub fn idle(message: Option<String>) -> Self {
         Self {
             status: SessionStatus::Idle,
+            friendly_error: None,
             target: None,
             preset: None,
             pid: None,
@@ -169,6 +173,7 @@ struct SessionStateInner {
     snapshot: SessionSnapshot,
     active: Option<Arc<ActiveSession>>,
     last_config: Option<MirrorConfig>,
+    diagnostics: Arc<Mutex<Diagnostics>>,
 }
 
 #[derive(Clone)]
@@ -184,8 +189,23 @@ impl AppState {
                 snapshot: SessionSnapshot::idle(None),
                 active: None,
                 last_config: None,
+                diagnostics: Default::default(),
             })),
         }
+    }
+
+    pub fn diagnostics(&self) -> (Diagnostics, Option<String>) {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let logs = guard
+            .diagnostics
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let serial = guard
+            .last_config
+            .as_ref()
+            .and_then(|c| c.serial.clone().or_else(|| c.wifi_host.clone()));
+        (logs, serial)
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
@@ -568,22 +588,36 @@ pub(crate) fn parse_brightness_setting(raw: &str) -> Option<u32> {
     trimmed.parse::<u32>().ok()
 }
 
-fn read_system_setting_u32(engine: &EngineState, serial: &str, key: &str) -> Option<u32> {
+fn read_system_setting_u32(
+    engine: &EngineState,
+    serial: &str,
+    key: &str,
+    logs: &Mutex<Diagnostics>,
+) -> Option<u32> {
     let output = engine
         .run_adb(
             &["-s", serial, "shell", "settings", "get", "system", key],
             ADB_SETTINGS_TIMEOUT,
         )
         .ok()?;
+    for line in output.stdout.lines().chain(output.stderr.lines()) {
+        logs.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(line, serial);
+    }
     if !output.success {
         return None;
     }
     parse_brightness_setting(&output.stdout)
 }
 
-fn capture_brightness_snapshot(engine: &EngineState, serial: &str) -> Option<BrightnessSnapshot> {
-    let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode");
-    let level = read_system_setting_u32(engine, serial, "screen_brightness");
+fn capture_brightness_snapshot(
+    engine: &EngineState,
+    serial: &str,
+    logs: &Mutex<Diagnostics>,
+) -> Option<BrightnessSnapshot> {
+    let mode = read_system_setting_u32(engine, serial, "screen_brightness_mode", logs);
+    let level = read_system_setting_u32(engine, serial, "screen_brightness", logs);
     if mode.is_none() && level.is_none() {
         return None;
     }
@@ -628,8 +662,7 @@ fn take_brightness_restore(active: &ActiveSession) -> Option<BrightnessRestoreCo
 fn line_indicates_live(line: &str) -> bool {
     let trimmed = line.trim();
     trimmed.contains("INFO: Texture:")
-        || trimmed.contains("INFO: Renderer:")
-        || trimmed.contains("[server] INFO: Device:")
+        || extract_fps_line(trimmed).is_some()
         || trimmed.contains("INFO: Recording started")
 }
 
@@ -678,33 +711,113 @@ pub(crate) fn extract_error_line(line: &str) -> Option<String> {
     None
 }
 
+const FORWARD: &str = "--force-adb-forward";
+const MUTE: &str = "--no-audio";
+
+fn fallback(
+    args: &[String],
+    previous: &str,
+    code: Option<i32>,
+    live: bool,
+    log: &str,
+) -> Option<&'static str> {
+    if live
+        || !matches!(code, Some(c) if c != 0)
+        || previous == MUTE
+        || matches!(
+            classify(log).code,
+            "unauthorized" | "no_device" | "engine_blocked"
+        )
+    {
+        return None;
+    }
+    let text = log.to_ascii_lowercase();
+    let reverse = [
+        "adb reverse",
+        "adb ... reverse",
+        "reverse tunnel",
+        "reverse-tunnel",
+        "socket forward",
+        "socket-forward",
+        "forward socket",
+        "reverse port",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern));
+    if reverse && !args.iter().any(|arg| arg == FORWARD) {
+        return Some(FORWARD);
+    }
+    let audio_failure = text.lines().any(|line| {
+        line.contains("audio")
+            && [
+                "captur",
+                "forward",
+                "encod",
+                "audiorecord",
+                "audio record",
+                "audio stream",
+                "audio is",
+                "audio not",
+                "audio disabled",
+                "audio unsupported",
+            ]
+            .iter()
+            .any(|p| line.contains(p))
+            && [
+                "fail",
+                "error",
+                "exception",
+                "unsupported",
+                "not supported",
+                "not support",
+                "cannot",
+                "could not",
+                "disabled",
+                "denied",
+                "requires",
+                "unavailable",
+            ]
+            .iter()
+            .any(|p| line.contains(p))
+    });
+    (audio_failure && !args.iter().any(|arg| arg == MUTE)).then_some(MUTE)
+}
+
 fn spawn_output_watcher<R: Read + Send + 'static>(
     reader: R,
     app: AppHandle,
     saw_live: Arc<AtomicBool>,
-    last_error: Arc<Mutex<Option<String>>>,
-) {
+    logs: Arc<Mutex<Diagnostics>>,
+    target: String,
+) -> std::sync::mpsc::Receiver<()> {
+    let (done, drained) = std::sync::mpsc::channel();
     thread::spawn(move || {
-        let buffered = BufReader::new(reader);
-        for line_result in buffered.lines() {
-            let Ok(line) = line_result else {
-                break;
-            };
-            if line_indicates_live(&line) {
+        let mut reader = BufReader::new(reader);
+        let mut bytes = Vec::new();
+        loop {
+            bytes.clear();
+            // Bound allocation even if a subprocess never writes a newline.
+            match reader.by_ref().take(8192).read_until(b'\n', &mut bytes) {
+                Err(_) | Ok(0) => break,
+                Ok(_) => {}
+            }
+            let line = String::from_utf8_lossy(&bytes);
+            let line = line.trim_end();
+            logs.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(line, &target);
+            if line_indicates_live(line) {
                 saw_live.store(true, Ordering::SeqCst);
             }
-            if let Some(fps) = extract_fps_line(&line) {
+            if let Some(fps) = extract_fps_line(line) {
                 if let Some(telemetry) = app.try_state::<TelemetryState>() {
                     telemetry.update_live_fps(&app, Some(fps));
                 }
             }
-            if let Some(err_detail) = extract_error_line(&line) {
-                if let Ok(mut guard) = last_error.lock() {
-                    *guard = Some(err_detail);
-                }
-            }
         }
+        let _ = done.send(());
     });
+    drained
 }
 
 fn emit_snapshot(app: &AppHandle, state: &AppState, snapshot: &SessionSnapshot) {
@@ -722,7 +835,7 @@ fn fail_session(
     state: &AppState,
     app: &AppHandle,
     session_id: u64,
-    message: String,
+    error: FriendlyError,
     code: Option<i32>,
 ) {
     let emitted = {
@@ -734,13 +847,19 @@ fn fail_session(
         if !is_current {
             return;
         }
+        let display = if guard.snapshot.status == SessionStatus::Live && code == Some(2) {
+            "Device disconnected while mirroring."
+        } else {
+            error.message
+        };
         guard.active = None;
         guard.snapshot = SessionSnapshot {
             status: SessionStatus::Error,
+            friendly_error: Some(error),
             target: guard.snapshot.target.clone(),
             preset: guard.snapshot.preset,
             pid: None,
-            message: Some(message),
+            message: Some(display.into()),
             exit_code: code,
             recording_path: guard.snapshot.recording_path.clone(),
             is_recording: false,
@@ -776,6 +895,7 @@ fn finish_session_idle(
         guard.active = None;
         guard.snapshot = SessionSnapshot {
             status: SessionStatus::Idle,
+            friendly_error: None,
             target: None,
             preset: None,
             pid: None,
@@ -930,6 +1050,7 @@ fn stop_active_session_blocking(state: &AppState, app: Option<&AppHandle>) -> Se
                 guard.active = None;
                 guard.snapshot = SessionSnapshot {
                     status: SessionStatus::Idle,
+                    friendly_error: None,
                     target: None,
                     preset: None,
                     pid: None,
@@ -968,7 +1089,7 @@ fn run_session_worker(
     state: AppState,
     engine: EngineState,
     active: Arc<ActiveSession>,
-    spec: LaunchSpec,
+    mut spec: LaunchSpec,
 ) {
     let session_id = active.session_id;
 
@@ -986,7 +1107,13 @@ fn run_session_worker(
             return;
         }
         if !probe.reachable {
-            fail_session(&state, &app, session_id, probe.message, None);
+            fail_session(
+                &state,
+                &app,
+                session_id,
+                classify("Connection failed"),
+                None,
+            );
             return;
         }
     }
@@ -995,9 +1122,18 @@ fn run_session_worker(
         return;
     }
 
+    let mut attempts = vec!["normal"];
+    let mut logs = Arc::new(Mutex::new(Diagnostics::new(attempts.clone())));
+    {
+        let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if active.stop_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        guard.diagnostics = logs.clone();
+    }
     if !spec.mirror_mode.is_camera() && spec.turn_screen_off {
         if let Some(serial) = spec.telemetry_target.adb_serial.as_deref() {
-            if let Some(snapshot) = capture_brightness_snapshot(&engine, serial) {
+            if let Some(snapshot) = capture_brightness_snapshot(&engine, serial, &logs) {
                 let mut guard = active
                     .brightness_restore
                     .lock()
@@ -1016,168 +1152,195 @@ fn run_session_worker(
         return;
     }
 
-    let mut child = match engine.spawn_scrcpy(&spec.args) {
-        Ok(child) => child,
-        Err(msg) => {
-            let _ = take_brightness_restore(&active);
-            fail_session(&state, &app, session_id, msg, None);
-            return;
-        }
-    };
-
-    let child_pid = child.id();
-    let saw_live = Arc::new(AtomicBool::new(false));
-    let last_error = Arc::new(Mutex::new(None::<String>));
-
-    if let Some(stdout) = child.stdout.take() {
-        spawn_output_watcher(
-            stdout,
-            app.clone(),
-            Arc::clone(&saw_live),
-            Arc::clone(&last_error),
-        );
-    }
-    if let Some(stderr) = child.stderr.take() {
-        spawn_output_watcher(
-            stderr,
-            app.clone(),
-            Arc::clone(&saw_live),
-            Arc::clone(&last_error),
-        );
-    }
-
-    {
-        let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
-        *slot = Some(child);
-    }
-
-    // Handle cancellation that arrived while `spawn_long_lived` was executing.
-    if active.stop_requested.load(Ordering::SeqCst) {
-        terminate_child_slot_gracefully(&active.child);
-        finish_session_idle(
-            &state,
-            &app,
-            session_id,
-            "Mirror session stopped.".to_string(),
-            None,
-        );
-        if let Some(ctx) = take_brightness_restore(&active) {
-            restore_brightness_blocking(ctx);
-        }
-        return;
-    }
-
-    update_active_snapshot(&state, &app, session_id, |snap| {
-        snap.pid = Some(child_pid);
-        snap.message = Some("Connecting to device...".to_string());
-    });
-
-    let started_at = Instant::now();
-    let mut promoted_to_live = false;
-
-    loop {
+    'attempt: loop {
         if active.stop_requested.load(Ordering::SeqCst) {
-            // `stop_mirror` owns graceful shutdown, reaping, and final Idle event emission.
             return;
         }
-
-        let exit_outcome = {
+        let status = engine.active_status();
+        let bundled = status.active_source == EngineSource::Bundled;
+        let (child_pid, stdout, stderr) = {
             let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(child) = slot.as_mut() else {
-                return;
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    slot.take();
-                    Some(Ok(status))
-                }
-                Ok(None) => None,
-                Err(err) => {
-                    slot.take();
-                    Some(Err(err))
-                }
-            }
-        };
-
-        if let Some(outcome) = exit_outcome {
             if active.stop_requested.load(Ordering::SeqCst) {
                 return;
             }
-            // Brief grace window so stdout/stderr drainer threads capture the final ERROR line.
-            thread::sleep(Duration::from_millis(60));
-            let captured_error = last_error.lock().ok().and_then(|guard| guard.clone());
-
-            match outcome {
-                Ok(status) => {
-                    let code = status.code();
-                    if status.success() {
-                        finish_session_idle(
-                            &state,
-                            &app,
-                            session_id,
-                            "Mirror session ended.".to_string(),
-                            code,
-                        );
-                    } else if code == Some(2) {
-                        let msg = match captured_error {
-                            Some(detail) => format!("Device disconnected ({detail})."),
-                            None => "Device disconnected while mirroring.".to_string(),
-                        };
-                        fail_session(&state, &app, session_id, msg, code);
+            match engine.spawn_scrcpy(&spec.args) {
+                Ok(child) => {
+                    let child = slot.insert(child);
+                    (child.id(), child.stdout.take(), child.stderr.take())
+                }
+                Err(msg) => {
+                    drop(slot);
+                    let reason = if bundled {
+                        "Bundled"
                     } else {
-                        let msg = captured_error.unwrap_or_else(|| match code {
-                            Some(c) => format!("scrcpy exited with status {c}."),
-                            None => "scrcpy terminated unexpectedly.".to_string(),
-                        });
-                        fail_session(&state, &app, session_id, msg, code);
+                        status.fallback_reason.as_deref().unwrap_or_default()
+                    };
+                    let detail = format!("{reason} {msg}");
+                    logs.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(&detail, &spec.target_label);
+                    if let Some(ctx) = take_brightness_restore(&active) {
+                        restore_brightness_blocking(ctx);
+                    }
+                    fail_session(&state, &app, session_id, classify(&detail), None);
+                    return;
+                }
+            }
+        };
+        let saw_live = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        if let Some(stdout) = stdout {
+            readers.push(spawn_output_watcher(
+                stdout,
+                app.clone(),
+                saw_live.clone(),
+                logs.clone(),
+                spec.target_label.clone(),
+            ));
+        }
+        if let Some(stderr) = stderr {
+            readers.push(spawn_output_watcher(
+                stderr,
+                app.clone(),
+                saw_live.clone(),
+                logs.clone(),
+                spec.target_label.clone(),
+            ));
+        }
+
+        if active.stop_requested.load(Ordering::SeqCst) {
+            return;
+        }
+        update_active_snapshot(&state, &app, session_id, |snap| {
+            snap.pid = Some(child_pid);
+            snap.message = Some("Connecting to device...".to_string());
+        });
+
+        let mut promoted_to_live = false;
+
+        loop {
+            if active.stop_requested.load(Ordering::SeqCst) {
+                // `stop_mirror` owns graceful shutdown, reaping, and final Idle event emission.
+                return;
+            }
+
+            let exit_outcome = {
+                let mut slot = active.child.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(child) = slot.as_mut() else {
+                    return;
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        slot.take();
+                        Some(Ok(status))
+                    }
+                    Ok(None) => None,
+                    Err(err) => {
+                        slot.take();
+                        Some(Err(err))
                     }
                 }
-                Err(err) => {
+            };
+
+            if let Some(outcome) = exit_outcome {
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                for reader in readers {
+                    let _ = reader.recv_timeout(Duration::from_millis(250));
+                }
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                let code = outcome.as_ref().ok().and_then(|s| s.code());
+                let (mut detail, terminal) = {
+                    let guard = logs.lock().unwrap_or_else(|e| e.into_inner());
+                    (guard.tail(40), guard.terminal_error())
+                };
+                if detail.is_empty() {
+                    detail = "scrcpy exited unexpectedly".into();
+                }
+                if bundled {
+                    detail.insert_str(0, "Bundled engine\n");
+                }
+                let retry = fallback(
+                    &spec.args,
+                    attempts.last().unwrap(),
+                    code,
+                    saw_live.load(Ordering::SeqCst),
+                    &detail,
+                );
+                if let Some(flag) = retry.filter(|_| terminal.is_none()) {
+                    spec.args.push(flag.into());
+                    attempts.push(flag);
+                    logs = Arc::new(Mutex::new(Diagnostics::new(attempts.clone())));
+                    {
+                        let mut guard = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if active.stop_requested.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        guard.diagnostics = logs.clone();
+                    }
+                    if flag == MUTE {
+                        let _ = app.emit("mirandro://session-notice", AUDIO_NOTICE);
+                    }
+                    continue 'attempt;
+                }
+                if let Some(ctx) = take_brightness_restore(&active) {
+                    restore_brightness_blocking(ctx);
+                }
+                if active.stop_requested.load(Ordering::SeqCst) {
+                    return;
+                }
+                if code == Some(0) {
+                    finish_session_idle(
+                        &state,
+                        &app,
+                        session_id,
+                        "Mirror session ended.".into(),
+                        code,
+                    );
+                } else {
                     fail_session(
                         &state,
                         &app,
                         session_id,
-                        format!("Lost track of scrcpy process: {err}"),
-                        None,
+                        terminal.unwrap_or_else(|| classify(&detail)),
+                        code,
                     );
                 }
+                return;
             }
-            if let Some(ctx) = take_brightness_restore(&active) {
-                restore_brightness_blocking(ctx);
+
+            if !promoted_to_live && saw_live.load(Ordering::SeqCst) {
+                promoted_to_live = true;
+                update_active_snapshot(&state, &app, session_id, |snap| {
+                    if snap.status == SessionStatus::Connecting {
+                        snap.status = SessionStatus::Live;
+                        snap.message = Some(match (spec.mirror_mode, snap.is_recording) {
+                            (MirrorMode::CameraFront, true) => {
+                                "Front camera mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::CameraFront, false) => {
+                                "Front camera mirroring active.".to_string()
+                            }
+                            (MirrorMode::CameraBack, true) => {
+                                "Back camera mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::CameraBack, false) => {
+                                "Back camera mirroring active.".to_string()
+                            }
+                            (MirrorMode::Display, true) => {
+                                "Mirroring and recording active.".to_string()
+                            }
+                            (MirrorMode::Display, false) => "Mirroring active.".to_string(),
+                        });
+                    }
+                });
             }
-            return;
-        }
 
-        if !promoted_to_live
-            && (saw_live.load(Ordering::SeqCst) || started_at.elapsed() >= LIVE_FALLBACK_DELAY)
-        {
-            promoted_to_live = true;
-            update_active_snapshot(&state, &app, session_id, |snap| {
-                if snap.status == SessionStatus::Connecting {
-                    snap.status = SessionStatus::Live;
-                    snap.message = Some(match (spec.mirror_mode, snap.is_recording) {
-                        (MirrorMode::CameraFront, true) => {
-                            "Front camera mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::CameraFront, false) => {
-                            "Front camera mirroring active.".to_string()
-                        }
-                        (MirrorMode::CameraBack, true) => {
-                            "Back camera mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::CameraBack, false) => {
-                            "Back camera mirroring active.".to_string()
-                        }
-                        (MirrorMode::Display, true) => {
-                            "Mirroring and recording active.".to_string()
-                        }
-                        (MirrorMode::Display, false) => "Mirroring active.".to_string(),
-                    });
-                }
-            });
+            thread::sleep(MONITOR_POLL_INTERVAL);
         }
-
-        thread::sleep(MONITOR_POLL_INTERVAL);
     }
 }
 
@@ -1220,6 +1383,7 @@ pub fn start_mirror_with_config(
         let is_recording = spec.recording_path.is_some();
         let snapshot = SessionSnapshot {
             status: SessionStatus::Connecting,
+            friendly_error: None,
             target: Some(spec.target_label.clone()),
             preset: Some(config.quality),
             pid: None,
@@ -1236,6 +1400,7 @@ pub fn start_mirror_with_config(
         guard.active = Some(Arc::clone(&active));
         guard.snapshot = snapshot.clone();
         guard.last_config = Some(stored_config);
+        guard.diagnostics = Default::default();
         (active, snapshot)
     };
 
@@ -1555,9 +1720,9 @@ mod tests {
 
     #[test]
     fn detects_scrcpy_live_fps_and_error_log_lines() {
-        assert!(line_indicates_live("INFO: Renderer: metal"));
+        assert!(!line_indicates_live("INFO: Renderer: metal"));
         assert!(line_indicates_live("INFO: Texture: 1080x2400"));
-        assert!(line_indicates_live(
+        assert!(!line_indicates_live(
             "[server] INFO: Device: [Demo] Demo Phone (Android 14)"
         ));
         assert!(!line_indicates_live("INFO: ADB device found:"));
@@ -1772,5 +1937,69 @@ mod tests {
         assert_eq!(parse_brightness_setting("120.5"), None);
         assert_eq!(parse_brightness_setting("+120"), None);
         assert_eq!(parse_brightness_setting("Error: Setting not found"), None);
+    }
+}
+
+#[cfg(test)]
+mod fallback_tests {
+    use super::*;
+
+    #[test]
+    fn forward_then_mute_is_bounded_and_retains_options() {
+        let mut args = vec!["--stay-awake".into()];
+        let reverse = "ERROR: adb reverse failed";
+        let audio = "[server] ERROR: Audio encoder not supported";
+        assert_eq!(
+            fallback(&args, "normal", Some(1), false, reverse),
+            Some(FORWARD)
+        );
+        args.push(FORWARD.into());
+        assert_eq!(fallback(&args, FORWARD, Some(1), false, reverse), None);
+        assert_eq!(fallback(&args, FORWARD, Some(1), false, audio), Some(MUTE));
+        args.push(MUTE.into());
+        assert_eq!(fallback(&args, MUTE, Some(1), false, audio), None);
+        assert_eq!(args, ["--stay-awake", FORWARD, MUTE]);
+    }
+
+    #[test]
+    fn audio_can_skip_forward_and_respects_existing_mute() {
+        for log in [
+            "Audio capture failed",
+            "Audio forwarding disabled: requires Android 11",
+            "Audio encoder unsupported",
+        ] {
+            assert_eq!(fallback(&[], "normal", Some(1), false, log), Some(MUTE));
+            assert_eq!(
+                fallback(&[MUTE.into()], "normal", Some(1), false, log),
+                None
+            );
+        }
+        assert_eq!(
+            fallback(&[MUTE.into()], MUTE, Some(1), false, "adb reverse failed"),
+            None
+        );
+    }
+
+    #[test]
+    fn never_retries_close_live_or_terminal_errors() {
+        let log = "reverse tunnel failed";
+        for (code, live) in [(Some(0), false), (None, false), (Some(1), true)] {
+            assert_eq!(fallback(&[], "normal", code, live, log), None);
+        }
+        for reason in [
+            "unauthorized",
+            "no devices",
+            "scrcpy-server missing",
+            "os error 225",
+        ] {
+            assert_eq!(
+                fallback(&[], "normal", Some(1), false, &format!("{log}\n{reason}")),
+                None
+            );
+        }
+        assert_eq!(
+            fallback(&[], "normal", Some(1), false, "unrelated error"),
+            None
+        );
     }
 }

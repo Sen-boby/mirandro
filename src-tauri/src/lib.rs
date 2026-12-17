@@ -1,6 +1,7 @@
 mod adb;
 mod apps;
 mod dependencies;
+mod diagnostics;
 pub mod engine;
 mod files;
 mod process;
@@ -38,6 +39,8 @@ pub fn run() {
             engine::set_engine_preference,
             engine::recheck_engine_status,
             adb::list_devices,
+            adb::reset_adb_connection,
+            diagnostics::build_error_report,
             adb::probe_tcp,
             adb::enable_tcpip,
             adb::connect_wifi,
